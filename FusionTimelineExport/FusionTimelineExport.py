@@ -21,7 +21,7 @@ import re
 import traceback
 
 SAIDA_BASE = os.path.expanduser("~/fusion-timeline-export")
-FORMATO = "fusion-timeline-export/1"
+FORMATO = "fusion-timeline-export/2"
 
 # atributos tentados quando um objeto nao tem tratamento especifico
 ATRIBUTOS_GENERICOS = [
@@ -58,6 +58,29 @@ ATRIBUTOS_COTA = [
     "entityOne", "entityTwo", "entity", "lineOne", "lineTwo", "orientation", "curve",
     "line", "point", "circle",
 ]
+
+
+# propriedades que a introspeccao nao deve seguir: grandes, circulares ou sem valor para reconstruir
+LISTA_NEGRA = {
+    "objectType", "isValid", "attributes", "nativeObject", "assemblyContext", "parentComponent",
+    "parentDesign", "parentSketch", "parentFeature", "timelineObject", "healthState",
+    "errorOrWarningMessage", "entityToken", "thisown", "this", "baseFeature", "appearance",
+    "material", "boundingBox", "physicalProperties", "revisionId", "sketchCurves", "sketchPoints",
+    "sketchDimensions", "geometricConstraints", "profiles", "sketchTexts", "meshManager",
+    "linkedFeatures", "dependentFeatures", "nextFeature", "previousFeature",
+    "evaluator", "worldGeometry", "textureMapControl", "name",
+}
+
+
+def propriedades(obj):
+    """Nomes das propriedades que a classe SWIG da API declara (property), na ordem da classe."""
+    nomes = []
+    for cls in type(obj).__mro__:
+        for nome, valor in vars(cls).items():
+            if isinstance(valor, property) and not nome.startswith("_") and nome not in LISTA_NEGRA:
+                if nome not in nomes:
+                    nomes.append(nome)
+    return nomes
 
 
 def L(v):
@@ -119,9 +142,19 @@ class Exportador:
         nome = sk.name
         tabela = self.ids_sketch.get(nome)
         token = tenta(lambda: ent.entityToken)
-        if tabela is None or token is None:
-            return {"sketch": nome, "id": None, "tipo": tipo(ent)}
-        return {"sketch": nome, "id": tabela.get(token), "tipo": tipo(ent)}
+        t = tipo(ent)
+        d = {"sketch": nome, "id": tabela.get(token) if (tabela and token) else None, "tipo": t}
+        # geometria no espaco do modelo: permite achar a entidade mesmo sem id
+        # (linha de eixo projetada, entidade de outro estado da timeline)
+        if t == "SketchPoint":
+            d["xyz_mundo"] = tenta(lambda: ponto(ent.worldGeometry))
+        elif t == "SketchLine":
+            d["inicio_mundo"] = tenta(lambda: ponto(ent.startSketchPoint.worldGeometry))
+            d["fim_mundo"] = tenta(lambda: ponto(ent.endSketchPoint.worldGeometry))
+        elif t in ("SketchCircle", "SketchArc"):
+            d["centro_mundo"] = tenta(lambda: ponto(ent.centerSketchPoint.worldGeometry))
+            d["raio"] = tenta(lambda: L(ent.radius))
+        return d
 
     def aresta(self, e):
         d = {"ref": "aresta", "corpo": tenta(lambda: e.body.name),
@@ -168,11 +201,13 @@ class Exportador:
         return d
 
     def detalha(self, obj, prof=0):
-        """Todos os atributos conhecidos do objeto (usado no proprio passo da timeline)."""
+        """Todos os atributos do objeto: a lista conhecida e, depois, toda propriedade que a
+        classe da API declara (descoberta por introspeccao), menos as da lista negra."""
         d = {"tipo": tipo(obj)}
         erros = {}
         vistos = set()
-        for a in ATRIBUTOS_GENERICOS:
+        # a descoberta so vale perto do passo (prof <= 2); mais fundo fica a lista conhecida
+        for a in ATRIBUTOS_GENERICOS + (propriedades(obj) if prof <= 2 else []):
             if a in vistos:
                 continue
             vistos.add(a)
@@ -230,10 +265,14 @@ class Exportador:
             return {"ref": "componente", "nome": obj.name}
         if tenta(lambda: obj.timelineObject) is not None and t.endswith("Feature"):
             return {"ref": "feature", "nome": tenta(lambda: obj.name), "tipo": t}
-        # colecoes
+        # colecoes da API (count + item) e vetores (BRepBodyVector e semelhantes)
         n = tenta(lambda: obj.count)
         if isinstance(n, int) and hasattr(obj, "item"):
             return [self.descreve(obj.item(i), prof + 1) for i in range(n)]
+        if t.endswith("Vector") or isinstance(obj, (list, tuple)):
+            itens = tenta(lambda: list(obj))
+            if itens is not None:
+                return [self.descreve(x, prof + 1) for x in itens]
         if prof >= 4:
             return {"tipo": t}
         return self.detalha(obj, prof)
@@ -312,25 +351,15 @@ class Exportador:
         restricoes = []
         for i in range(sk.geometricConstraints.count):
             r = sk.geometricConstraints.item(i)
-            d = {"tipo": tipo(r)}
-            for a in ATRIBUTOS_RESTRICAO:
-                if hasattr(r, a):
-                    v = tenta(lambda: getattr(r, a))
-                    if v is not None:
-                        d[a] = self.descreve(v, 3)
+            d = self.detalha(r, 2)
             restricoes.append(d)
 
         cotas = []
         for i in range(sk.sketchDimensions.count):
             c = sk.sketchDimensions.item(i)
-            d = {"tipo": tipo(c),
-                 "dirigente": tenta(lambda: c.isDriving),
-                 "parametro": self.parametro(tenta(lambda: c.parameter))}
-            for a in ATRIBUTOS_COTA:
-                if hasattr(c, a):
-                    v = tenta(lambda: getattr(c, a))
-                    if v is not None:
-                        d[a] = self.descreve(v, 3)
+            d = self.detalha(c, 2)
+            d["dirigente"] = tenta(lambda: c.isDriving)
+            d["parametro"] = self.parametro(tenta(lambda: c.parameter))
             cotas.append(d)
 
         perfis = []

@@ -1,0 +1,113 @@
+# Aprendizados: do Fusion para o SolidCraft
+
+Registro do que foi descoberto em 27/11/2026 ao tirar o `Class_ Block (parametric generator) v9` (Probatio, projeto Probatio Backup no Fusion) do formato fechado `.f3d` e reconstruí-lo no SolidCraft 0.51.1, primeiro à mão pelo MCP e depois com o conversor automático. Serve de manual para os próximos designs (os outros geradores paramétricos do Probatio, os 56 `.f3d` do Dropbox) e para quem for mexer no script ou no conversor.
+
+## Resultado de referência
+
+| Corpo | Fusion (mm³) | SolidCraft (mm³) | Diferença |
+|---|---|---|---|
+| `top` | 11.173,2784 | 11.173,2784 | 0 |
+| `bottom` | 17.843,8165 | 17.843,8433 | 0,027 mm³ (0,00015%), só na folga do OffsetFaces1 |
+
+Os 47 passos da timeline conferem um a um (volume de cada corpo depois de cada passo, tolerância relativa de 1e-4). O conversor automático chega ao mesmo resultado que a tradução manual. O `roteiro.json` gerado reproduz a peça sozinho com `solidcraft-cli run`.
+
+## O fluxo que funcionou
+
+1. No Fusion, abrir o design (pode ser somente leitura) e rodar o script `FusionTimelineExport` (Shift+S). Ele grava `~/fusion-timeline-export/<design>/timeline.json` e `modelo.step`.
+2. Rodar o conversor: `uv run --with mcp python conversor/fusion2solidcraft.py "<pasta da exportação>"`. Ele abre um SolidCraft sem janela, roda tudo, compara com o Fusion e grava em `<pasta>/solidcraft/` o roteiro, o relatório, o `.sc` e o STEP.
+3. Ler `relatorio.md`: cada passo com o volume do Fusion e do SolidCraft, e os avisos de tradução. Quando um passo não confere, todos os seguintes costumam ficar deslocados do mesmo valor; o primeiro passo que difere é o que precisa de atenção.
+4. Para assistir no app: abrir o SolidCraft, ligar Preferences > Assistant > Agents through MCP > "Let AI agents connect" e abrir o `modelo.sc`, ou reconstruir pelo MCP de uma sessão do Claude Code (o MCP encontra o app aberto sozinho).
+
+## O script de extração (FusionTimelineExport)
+
+### O que a API do Fusion exige
+
+- As entradas de uma feature (perfil de uma extrusão, arestas de um fillet, faces de um shell, corpos participantes) só existem no estado anterior a ela. Lidas com o marcador depois do passo, o Fusion responde `RuntimeError: 3 : Didn't roll editing feature back`. O script rola o marcador para antes de cada feature (`rollTo(True)`), lê as entradas, rola para depois (`rollTo(False)`) e mede os corpos. Sketches são lidos depois do próprio passo, porque só existem a partir dele.
+- O `hasattr` do Python repassa exceções que não sejam `AttributeError`; com propriedades da API que levantam `RuntimeError`, uma feature inteira caía. O script usa `getattr` dentro de `try` e anota o erro de cada atributo em `_erros`, sem derrubar o resto.
+- A API trabalha em cm e radianos. O JSON converte para mm, mm², mm³ e graus, e guarda o valor original em `valor_interno`.
+- Coleções da API têm `count` e `item(i)`; vetores como `BRepBodyVector` são iteráveis e precisam de `list()`.
+- Um script do Fusion é recarregado a cada execução; basta editar o `.py` e rodar de novo. A pasta de scripts no macOS é `~/Library/Application Support/Autodesk/Autodesk Fusion 360/API/Scripts/` (o repositório está ligado lá por link simbólico).
+
+### Versão 2 do formato (descoberta de propriedades)
+
+A versão 1 lia uma lista fixa de atributos e perdeu três coisas: as faces do OffsetFaces, as linhas ligadas pelas cotas de ângulo e a linha do eixo das revoluções. A versão 2 (`fusion-timeline-export/2`) descobre por introspecção todas as propriedades que a classe SWIG da API declara (`isinstance(v, property)` no `__mro__`), menos uma lista negra de propriedades grandes ou circulares, até a profundidade 2. Também grava a geometria no espaço do modelo de toda entidade de sketch referenciada (`inicio_mundo`, `fim_mundo`, `centro_mundo`), o que permite achar uma linha mesmo quando o id não existe (geometria projetada, outro estado da timeline). A versão 2 ainda não foi rodada no Fusion; o conversor tem regras de reserva para os dados da versão 1.
+
+### Lacunas conhecidas da extração
+
+- Sentido dos padrões retangulares: o JSON traz a aresta ou o eixo de referência, não o sentido efetivo. Com 1 bloco isso não aparece. Conferir exportando o design com `width_blocks = 2` e `length_blocks = 2`.
+- Componentes e juntas: são exportados, mas o conversor ainda põe todos os corpos numa peça só.
+- Sketches com graus de liberdade abertos no Fusion (o `snap` tinha 2) não trazem as relações que faltam; a geometria exata resolve.
+
+## Regras de tradução para o SolidCraft
+
+### Sketches
+
+- **Plano com a mesma origem e os mesmos eixos do Fusion.** `sketch.create` aceita `plane: {origin, x_dir, y_dir}`. Assim as coordenadas do sketch passam sem conversão, e o problema de uma linha "horizontal" do Fusion virar "vertical" no SolidCraft desaparece. Quando o plano coincide com XY, XZ ou YZ (mesmos eixos), usa-se o nome. Convenções do SolidCraft: XY tem x = +X e y = +Y; XZ tem x = +X e **y = -Z**; YZ tem x = +Y e y = +Z.
+- **Geometria primeiro, com as coordenadas exatas; relações depois.** Assim a forma sai certa mesmo quando o sketch do Fusion não estava totalmente definido, e as restrições e cotas só confirmam o que já está desenhado. Restrição ou cota recusada fica registrada e o resto segue.
+- **O SolidCraft cria restrições sozinho ao desenhar.** Um ponto que cai exatamente na origem ou em outro ponto fica preso a ele (`connect`, padrão true). Na tradução manual isso prendeu o centro de um quadrado na origem, quando no Fusion ele era amarrado a um furo de pino; com 2 blocos as duas versões dariam peças diferentes. Desenhar fora dos pontos notáveis e amarrar depois, quando a intenção for outra.
+- **A primeira cota de comprimento pode escalar o sketch inteiro** (`scale_sketch`, ligado pela preferência do app). O conversor manda `scale_sketch: false`.
+- **Arcos:** `sketch.arc.center_point` com centro, início e fim, no sentido anti-horário, que é o sentido dos arcos do Fusion vistos pela normal do sketch.
+- **Curvas projetadas (referência) do Fusion:** entram como curvas normais quando algum perfil usado as tem no laço (elas cortam regiões, como no `skirt`), e como construção nas outras vezes. Curvas duplicadas (o Fusion às vezes projeta a mesma aresta duas vezes) entram uma vez só.
+- **Elementos que nenhuma feature usa ainda podem ser usados depois** (o quadrado de 6 mm do sketch `holes` só é usado no passo 22). Traduzir o sketch inteiro.
+- **Cotas:** `SketchLinearDimension` com orientação 1 é horizontal e 2 é vertical; 0 é alinhada. `SketchOffsetDimension` vira uma cota entre a linha e a outra entidade. Cotas de ângulo precisam das duas linhas (versão 2). Uma cota que o sketch já determina é recusada; no MCP há `if_redundant: "driven"`.
+- **Expressões com parâmetros de modelo do Fusion** (por exemplo `d104`) não existem no SolidCraft: o conversor troca o nome pela expressão do parâmetro, recursivamente.
+
+### Escolha de perfis
+
+- Escolher por índice não é estável entre os dois programas. O conversor chama `sketch.inspect` depois de cada sketch, que devolve área e centroide de cada perfil (`profiles[].area_mm2`, `centroid_sketch`), e casa com área e centroide do perfil do Fusion. Como os planos têm os mesmos eixos, os centroides são comparáveis direto. Escolhe por índice com `exact_regions: true`.
+- Reservas, nesta ordem: as curvas do laço externo (`profiles: [{curves: [...]}]`) e o centroide como ponto. Atenção: **o centroide de um anel cai fora dele**. No sketch `handle`, o centroide do meio-anel caiu dentro do meio-disco já cortado, e a Revolve2 "funcionou" sem remover nada. Por isso a escolha por área e centroide vem primeiro.
+- Dois perfis com o mesmo contorno (os meios-discos acima e abaixo de uma linha) tornam a escolha por curvas ambígua; o SolidCraft avisa ("add a curve that tells them apart").
+
+### Features
+
+| Fusion | SolidCraft | Observações |
+|---|---|---|
+| ExtrudeFeature, distância | `solid.extrude` `distance` | Distância negativa funciona como no Fusion (`-height / 2 + 10 mm`). Operações: 0 join, 1 cut, 2 intersect, 3 new. |
+| Extrude simétrica | `direction: "symmetric"` | No SolidCraft a distância é o total; no Class Block o Fusion também usava o total. Se `isFullLength` vier falso, usar `convention: "legacy_per_side"`. |
+| Extrude até face | `to: [ponto na face]` | Usado na Extrude4 suprimida. |
+| RevolveFeature | `solid.revolve` | O sentido do ângulo é o mesmo do Fusion (`-90 deg` traduz direto). Eixo: geometria da linha (v2) ou, na v1, a única linha reta do laço do perfil. |
+| FilletFeature | `solid.fillet` | Arestas pelo ponto médio. Passar `body` evita pegar a aresta de outro corpo no mesmo lugar. |
+| ChamferFeature | `solid.chamfer` | Distância e ângulo de 45° viram distância igual. |
+| ShellFeature | `solid.shell` | Face pelo ponto; `insideThickness` vira `thickness`. |
+| MirrorFeature | `solid.mirror` | Espelhar features de corte aplica o corte espelhado (não cria corpo). Espelhar features que criam corpo, ou corpos, cria corpo novo com nome automático (`Body3`, `snap3 (2)`): renomear. |
+| RectangularPatternFeature | `solid.pattern.rectangular` | Contagem aceita parâmetro (`length_blocks`). Padrão 1 × 1 é aceito e não muda nada. Sentido: ver lacunas. |
+| CombineFeature | `solid.combine` | `isKeepToolBodies` vira `keep_tools`. |
+| MoveFeature | `solid.move` `matrix` | Matriz 4 × 4 do Fusion, linha a linha, translação em cm: multiplicar por 10. |
+| CopyPasteBody | `solid.move` `copy: true` | Renomear a cópia. |
+| OffsetFacesFeature | `solid.offset_face` | Precisa das faces (v2). Reserva da v1: se o passo anterior é um Combine que corta mantendo as ferramentas, repetir o corte com `offset` (folga); diferença de 0,027 mm³ nos cantos. |
+| ConstructionPlane deslocado | `construct.plane.offset` | Face pelo ponto (`{face: [x,y,z]}`, sem `body`). |
+| Occurrence, Joint | (nada ainda) | Os corpos ficam numa peça só; a junta Slider 1 tinha deslocamento 0. |
+| Feature suprimida | criar e depois `timeline.suppress` | Fica na timeline como no Fusion. |
+
+### Nomes
+
+- Corpos criados recebem o nome do Fusion, casados pela caixa envolvente (vários corpos novos num passo só, como no espelho).
+- O Fusion repete nomes em componentes diferentes (`Extrude1`, `Extrude4`, `Extrude5`); o SolidCraft exige nomes únicos. O conversor acrescenta o componente: `Extrude4 (bottom)`.
+- **Nomes reservados no SolidCraft:** XY, XZ, YZ, Top, Front, Right (o plano de construção `top` do Fusion vira `top (raiz)`).
+
+## O SolidCraft pelo MCP
+
+- O MCP vem dentro do app (`/Applications/SolidCraft.app/Contents/MacOS/solidcraft-cli mcp`). Sem o app aberto ele trabalha sem janela; com o app aberto e a opção de agentes ligada, os comandos aparecem na tela. Se o app mostrar a tela inicial (menu File/Start), o design está atrás: Esc ou "Back to Untitled".
+- Por segurança, só salva em pastas autorizadas (`--allow-path`) ou na pasta de um design aberto ou salvo na sessão. Com o design salvo pelo app no Dropbox, `save` sem caminho grava no mesmo arquivo.
+- `batch` é tudo ou nada e aceita `expect` (volume, número de corpos, caixa) para conferir no mesmo comando. Um corte que erra o alvo "dá certo" sem remover nada: só o volume medido prova.
+- `body_topology` com `faces: "cylinders"` mostra onde ficou cada furo (volume não prova posição).
+- As skills oficiais (`skill_reference`: `solidcraft-modeling`, `solidcraft-editing`, `solidcraft-checking`, `solidcraft-mechanisms`) trazem as armadilhas conhecidas; vale ler antes de modelar.
+- `sketch.inspect` devolve perfis com área e centroide, ids de curvas e pontos, restrições e graus de liberdade.
+
+## O que o Class Block é (para ler a timeline)
+
+- `bottom` (base) e `top` (tampa): blocos de `width_blocks × 50` por `length_blocks × 50` mm, cortados na altura `height / 2 + 10 mm`, com quinas arredondadas de 2 mm e paredes de `thickness`.
+- `holes`: no fundo da base, 4 rebaixos de 12,5 mm (padrão por bloco), 4 furos de pino `pinhole` e um rebaixo quadrado de 6 mm.
+- `handle`: pegadas esféricas no meio das arestas superiores da tampa, dos dois lados.
+- `customisable`: furinho de `customisable_rectangle` no topo, suprimido.
+- `snap`: gancho de encaixe, copiado para os quatro lados; os encaixes são cortados na base com folga de 0,1 mm e os ganchos juntados à tampa.
+- `holesWithMagnets`: o padrão do fundo repetido na parede frontal interna (ímãs laterais).
+- `skirt` e `skirt_side`: molduras de `elevation_bottom_height` e `elevation_side_height` em volta dos furos de pino, com um chanfro de 1 mm.
+- `sideHoles` e `Sketch4`: sketches que nenhuma feature usa.
+
+## Próximos passos possíveis
+
+- Rodar o script v2 no Fusion e o conversor de novo, para trocar as reservas da v1 pela geometria exportada.
+- Exportar com `width_blocks = 2` e `length_blocks = 2` e comparar, para fechar o sentido dos padrões.
+- Traduzir componentes e juntas (o SolidCraft tem montagens e juntas).
+- Rodar o conversor nos outros `.f3d` do Probatio (Class_ Base, Button_Hall, Instance_ Base) e registrar aqui o que aparecer de novo.

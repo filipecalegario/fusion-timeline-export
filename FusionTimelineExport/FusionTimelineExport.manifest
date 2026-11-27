@@ -1,0 +1,11 @@
+{
+  "autodeskProduct": "Fusion",
+  "type": "script",
+  "id": "8f1c2e4a-5b7d-4c3e-9a10-fusiontlexport",
+  "author": "Filipe Calegario",
+  "description": {"": "Exporta a timeline parametrica do design ativo para JSON aberto e STEP"},
+  "version": "0.1.0",
+  "runOnStartup": false,
+  "supportedOS": "windows|mac",
+  "editEnabled": true
+}

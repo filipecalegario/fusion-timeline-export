@@ -37,7 +37,8 @@ A saída fica em `~/fusion-timeline-export/<nome do design>/`, com `timeline.jso
 
 ### O que o JSON contém
 
-- `formato`: `fusion-timeline-export/2` na versão atual (a 1 lia uma lista fixa de atributos; a 2 descobre todas as propriedades de cada objeto da API).
+- `formato`: `fusion-timeline-export/3` na versão atual (a 1 lia uma lista fixa de atributos; a 2 descobre todas as propriedades de cada objeto da API; a 3 acrescenta montagem, aparências e variantes de parâmetros).
+- `montagem`, `aparencias` e `variantes`: as ocorrências com posição e fixação, a cor e o material de cada corpo, e os volumes medidos no Fusion com outros valores de parâmetro (ver docs/APRENDIZADOS.md).
 - `parametros_usuario` e `parametros_todos`: os parâmetros com nome, expressão e unidade, e a feature que criou cada um.
 - `timeline`: um item por passo, na ordem, com nome, tipo, se está suprimido e o componente. Sketches trazem plano, origem, eixos, pontos, curvas, restrições, cotas (com o parâmetro e a expressão) e perfis (área, centroide e as curvas de cada laço). Features trazem as entradas (perfil, operação, extensões, arestas, faces, corpos, planos, quantidades e distâncias de padrões) e os corpos resultantes.
 - `corpos_apos` em cada passo: volume, área, centro de massa e caixa envolvente de cada corpo depois daquele passo. É o gabarito da conversão.
@@ -53,7 +54,7 @@ Precisa do SolidCraft instalado (o conversor usa `/Applications/SolidCraft.app/C
 uv run --with mcp python conversor/fusion2solidcraft.py "$HOME/fusion-timeline-export/<design>"
 ```
 
-O conversor abre um SolidCraft sem janela (não mexe no app aberto), roda os comandos um a um, mede os corpos depois de cada passo e compara com o Fusion. Saída em `<design>/solidcraft/`:
+O conversor abre um SolidCraft sem janela (não mexe no app aberto), roda os comandos um a um, mede os corpos depois de cada passo e compara com o Fusion. Depois monta os componentes e as juntas, aplica as cores e testa as variantes de parâmetros que o Fusion mediu. Saída em `<design>/solidcraft/`:
 
 - `roteiro.json`: os comandos que deram certo, na ordem. Reproduz a peça sozinho: `solidcraft-cli run roteiro.json --out peca.step`.
 - `relatorio.md` e `relatorio.json`: cada passo com o volume do Fusion e do SolidCraft, se confere, e os avisos de tradução.
@@ -63,7 +64,8 @@ O conversor abre um SolidCraft sem janela (não mexe no app aberto), roda os com
 
 ## Limites conhecidos
 
-- Componentes e juntas ainda não são traduzidos: os corpos ficam numa peça só.
+- Quando uma feature de um componente opera sobre corpos de outro (permitido no Fusion, recusado no SolidCraft), os corpos vão para os componentes certos, mas o histórico fica na raiz.
+- Componentes inseridos de fora (sem histórico) ainda não são trazidos.
 - O sentido dos padrões retangulares vem da entidade de direção do Fusion e não foi conferido com mais de um bloco.
 - Recursos sem histórico (Direct Modeling), T-Splines (Form), splines de pontos de controle editáveis e corpos importados não têm tradução.
 - Testado num único design até agora: `Class_ Block (parametric generator) v9`, do projeto Probatio Backup (47 passos, Fusion 2706.1.17, SolidCraft 0.51.1). A versão 2 do script ainda não foi rodada no Fusion; o conversor tem regras de reserva para dados da versão 1.

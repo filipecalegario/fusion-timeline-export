@@ -827,6 +827,139 @@ class Banco:
             registro["avisos"].append("corpos diferentes: Fusion %s, SolidCraft %s" % (sorted(fusion), sorted(sc)))
 
 
+TIPOS_JUNTA = {0: "rigid", 1: "revolute", 2: "slider", 3: "cylindrical", 4: "pin_slot", 5: "planar", 6: "ball"}
+
+
+async def fase_montagem(banco):
+    """Depois da geometria: componentes, fixacao, posicoes, juntas e grupos rigidos."""
+    tr, d = banco.tr, banco.tr.d
+    reg = {"etapa": "montagem", "erros": [], "avisos": [], "feito": []}
+    raiz = d.get("documento")
+    montagem = d.get("montagem") or {}
+    ocorrencias = {o["nome"]: o for o in montagem.get("ocorrencias") or []}
+    # 1. componentes: cria cada um e leva para dentro as features e os corpos que o Fusion pos nele
+    ordem = []
+    for r in banco.relatorio:
+        comp = d["timeline"][r["indice"]].get("componente")
+        if comp and comp != raiz and comp not in ordem and r["comandos"] > 0:
+            ordem.append(comp)
+    for comp in ordem:
+        referenciado = any(o.get("componente") == comp and o.get("referenciada") for o in ocorrencias.values())
+        ok, _ = await banco.executa("component.create", {"name": comp, "parent": "root", "activate": False}, reg)
+        if not ok:
+            continue
+        feats = [r["solidcraft"] for r in banco.relatorio
+                 if d["timeline"][r["indice"]].get("componente") == comp and r["comandos"] > 0
+                 and d["timeline"][r["indice"]]["tipo"] not in ("Occurrence", "Joint", "RigidGroup")]
+        ok, _ = await banco.executa("component.move_features", {"features": feats, "component": comp}, reg, opcional=True)
+        if ok:
+            reg["feito"].append("componente %s: %d features e seus corpos" % (comp, len(feats)))
+        else:
+            # o SolidCraft recusa mover features que quebrariam (referencia a corpo de outro componente):
+            # leva so os corpos, o historico fica na raiz
+            ultimos = next((p_["corpos_apos"] for p_ in reversed(d["timeline"]) if p_.get("corpos_apos")), [])
+            corpos = sorted({tr.corpo(b["nome"], comp) for b in ultimos if b.get("componente") == comp})
+            ok, _ = await banco.executa("component.move_bodies", {"bodies": corpos, "component": comp}, reg, opcional=True)
+            if ok:
+                reg["avisos"].append("componente %s: so os corpos foram movidos; o historico ficou na raiz" % comp)
+        if referenciado:
+            reg["avisos"].append("componente %s foi inserido de fora no Fusion (sem historico)" % comp)
+    # 2. fixacao e posicao das ocorrencias (dados da exportacao v3)
+    for nome, o in ocorrencias.items():
+        if o.get("componente") not in ordem:
+            continue
+        m = o.get("transform_mundo")
+        identidade = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        if m and any(abs(m[k] - identidade[k]) > 1e-9 for k in range(16)):
+            await banco.executa("occurrence.move", {"occurrence": nome, "to_matrix": m, "move_grounded": True}, reg)
+        if o.get("fixa") is not None:
+            await banco.executa("occurrence.ground", {"occurrence": nome, "grounded": bool(o["fixa"])}, reg, opcional=True)
+    # 3. juntas e grupos rigidos, na ordem da timeline
+    for i, passo in enumerate(d["timeline"]):
+        dd = passo.get("dados") or {}
+        if passo["tipo"] == "RigidGroup" and not passo.get("suprimido"):
+            occs = [o["nome"] for o in lista(dd.get("occurrences")) if isinstance(o, dict)]
+            ok, _ = await banco.executa("joint.rigid_group", {"occurrences": occs}, reg, opcional=True)
+            if ok:
+                reg["feito"].append("grupo rigido %s (%d ocorrencias)" % (passo["nome"], len(occs)))
+        if passo["tipo"] != "Joint" or passo.get("suprimido"):
+            continue
+        jm = dd.get("jointMotion") or {}
+        tipo = TIPOS_JUNTA.get(jm.get("jointType"))
+        g1 = dd.get("geometryOrOriginOne") or {}
+        a = (dd.get("occurrenceOne") or {}).get("nome")
+        b = (dd.get("occurrenceTwo") or {}).get("nome")
+        if not tipo or not a or not b or not g1.get("origin"):
+            reg["avisos"].append("junta %s sem dados suficientes" % passo["nome"])
+            continue
+        frame = {"origin": g1["origin"], "z": g1.get("primaryAxisVector") or [0, 0, 1]}
+        if g1.get("secondaryAxisVector"):
+            frame["x"] = g1["secondaryAxisVector"]
+        params = {"type": tipo, "a": a, "b": b, "at": {"frame": frame}, "name": passo["nome"]}
+        limites = []
+        for chave, escala in (("slideLimits", 10.0), ("rotationLimits", 180.0 / math.pi)):
+            lim = jm.get(chave)
+            if isinstance(lim, dict) and (lim.get("isMinimumValueEnabled") or lim.get("isMaximumValueEnabled")):
+                lo = lim["minimumValue"] * escala if lim.get("isMinimumValueEnabled") else -1e6
+                hi = lim["maximumValue"] * escala if lim.get("isMaximumValueEnabled") else 1e6
+                limites.append([round(lo, 9), round(hi, 9)])
+        if limites and tipo in ("slider", "revolute"):
+            params["limits"] = limites[:1]
+        ok, res = await banco.executa("joint.as_built", params, reg, opcional=True)
+        if ok:
+            reg["feito"].append("junta %s (%s) entre %s e %s" % (passo["nome"], tipo, a, b))
+            for c in res.get("conflicts") or []:
+                reg["avisos"].append("junta %s em conflito: %s" % (c.get("name"), c.get("why")))
+    return reg
+
+
+async def fase_aparencias(banco):
+    tr, d = banco.tr, banco.tr.d
+    reg = {"etapa": "aparencias", "erros": [], "avisos": [], "feito": []}
+    for ap in d.get("aparencias") or []:
+        if not ap.get("cor"):
+            continue
+        params = {"bodies": [tr.corpo(ap["corpo"], ap["componente"])], "color": ap["cor"]}
+        if ap.get("aparencia"):
+            params["name"] = ap["aparencia"]
+        if ap.get("opacidade") is not None and ap["opacidade"] < 1:
+            params["opacity"] = ap["opacidade"]
+        ok, _ = await banco.executa("appearance.assign", params, reg, opcional=True)
+        if ok:
+            reg["feito"].append("%s: %s %s" % (params["bodies"][0], ap.get("aparencia"), ap["cor"]))
+    return reg
+
+
+async def fase_variantes(banco):
+    """Os mesmos valores de parametro que o Fusion mediu: muda, mede, compara e restaura."""
+    tr, d = banco.tr, banco.tr.d
+    reg = {"etapa": "variantes", "erros": [], "avisos": [], "feito": [], "resultados": []}
+    originais = {p["param"]: tr.expr(p) for p in d["parametros_usuario"]}
+    for v in d.get("variantes") or []:
+        conjunto = v.get("parametros") or {}
+        if not v.get("corpos") or not conjunto:
+            continue
+        passos = [{"command": "parameters.change", "params": {"name": n, "expression": str(e).replace(";", ",")}}
+                  for n, e in conjunto.items()]
+        ok, _ = await banco.chama("batch", {"commands": passos, "coalesce_parameters": True, "verbose": False})
+        medidas = await banco.medir()
+        fusion = {tr.corpo(b["nome"], b.get("componente")): b.get("volume_mm3") for b in v["corpos"] if b.get("solido")}
+        sc = {n: b.get("volume_mm3") for n, b in medidas.items()}
+        vf, vs = sum(x or 0 for x in fusion.values()), sum(x or 0 for x in sc.values())
+        dif = abs(vf - vs) / vf if vf else abs(vs)
+        confere = ok and dif < TOL_VOLUME and set(fusion) <= set(sc) | set(fusion)
+        reg["resultados"].append({"parametros": conjunto, "volume_fusion": round(vf, 4), "volume_solidcraft": round(vs, 4),
+                                  "diferenca_relativa": dif, "confere": bool(confere and dif < TOL_VOLUME),
+                                  "erros_timeline_fusion": v.get("erros_timeline")})
+        volta = [{"command": "parameters.change", "params": {"name": n, "expression": originais[n]}}
+                 for n in conjunto if n in originais]
+        await banco.chama("batch", {"commands": volta, "coalesce_parameters": True, "verbose": False})
+    return reg
+
+
+EXTRAS = []
+
+
 def relatorio_md(rel, nome, saida):
     linhas = ["# %s no SolidCraft" % nome, "",
               "Gerado por fusion2solidcraft a partir do timeline.json. Tolerancia de volume: %g (relativa)." % TOL_VOLUME, "",
@@ -842,6 +975,18 @@ def relatorio_md(rel, nome, saida):
             linhas.append("- passo %d (%s), erro: %s" % (r["indice"], r["fusion"], e))
         for a in r["avisos"]:
             linhas.append("- passo %d (%s): %s" % (r["indice"], r["fusion"], a))
+    for etapa in EXTRAS:
+        linhas += ["", "## %s" % etapa["etapa"].capitalize(), ""]
+        for x in etapa.get("feito", []):
+            linhas.append("- feito: %s" % x)
+        for x in etapa.get("resultados", []):
+            linhas.append("- %s: Fusion %.4f, SolidCraft %.4f, %s" % (
+                ", ".join("%s = %s" % kv for kv in x["parametros"].items()), x["volume_fusion"],
+                x["volume_solidcraft"], "confere" if x["confere"] else "**nao confere**"))
+        for x in etapa.get("erros", []):
+            linhas.append("- erro: %s" % x)
+        for x in etapa.get("avisos", []):
+            linhas.append("- aviso: %s" % x)
     with open(os.path.join(saida, "relatorio.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(linhas) + "\n")
 
@@ -861,15 +1006,25 @@ async def principal(pasta, com_restricoes):
             await sessao.call_tool("new_design", {"name": dados.get("documento") or "design"})
             banco = Banco(sessao, Traducao(dados, com_restricoes), saida)
             await banco.roda()
+            for fase in (fase_montagem, fase_aparencias, fase_variantes):
+                EXTRAS.append(await fase(banco))
+            # depois da montagem, os volumes tem que continuar os mesmos do fim da timeline
+            final = await banco.medir()
+            EXTRAS[0]["volume_final_solidcraft"] = round(sum(b.get("volume_mm3") or 0 for b in final.values()), 4)
             await sessao.call_tool("save", {"path": os.path.join(os.path.abspath(saida), "modelo.sc")})
             await sessao.call_tool("export", {"path": os.path.join(os.path.abspath(saida), "modelo.step")})
     with open(os.path.join(saida, "roteiro.json"), "w", encoding="utf-8") as f:
         json.dump({"commands": banco.roteiro}, f, ensure_ascii=False, indent=1)
     with open(os.path.join(saida, "relatorio.json"), "w", encoding="utf-8") as f:
-        json.dump(banco.relatorio, f, ensure_ascii=False, indent=1)
+        json.dump({"passos": banco.relatorio, "extras": EXTRAS}, f, ensure_ascii=False, indent=1)
     relatorio_md(banco.relatorio, dados.get("documento"), saida)
     conferem = sum(1 for r in banco.relatorio if r["confere"])
     print("\n%d de %d passos conferem com o Fusion. Saida: %s" % (conferem, len(banco.relatorio), saida))
+    for etapa in EXTRAS:
+        print("%s: %d feitos, %d avisos, %d erros%s" % (
+            etapa["etapa"], len(etapa.get("feito", [])), len(etapa.get("avisos", [])), len(etapa.get("erros", [])),
+            "" if not etapa.get("resultados") else "; variantes que conferem: %d de %d" % (
+                sum(1 for x in etapa["resultados"] if x["confere"]), len(etapa["resultados"]))))
 
 
 if __name__ == "__main__":

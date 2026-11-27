@@ -126,6 +126,37 @@ Situação depois da rodada:
 | Class_ Base v2026 | 20 de 83 | Extrude9: perfil ilegível por referência perdida no próprio Fusion |
 | 4 DoF Joystick | 47 de 79 | componente inserido de fora (R400B-M4) |
 
+## Conversão completa: componentes, juntas, aparências e variantes (formato 3)
+
+O script v3 acrescenta ao JSON, depois da timeline:
+
+- `montagem`: cada ocorrência no estado final, com componente, caminho, pai, posição no mundo e no pai (`transform_mundo`, `transform_no_pai`, matriz 4 × 4 linha a linha, translação em mm), se está fixa (`fixa`), se é um componente inserido de fora (`referenciada`) e se está visível.
+- `aparencias`: para cada corpo, o nome da aparência, a primeira cor dela (`#rrggbb`), a opacidade e o material.
+- `variantes`: o script troca parâmetros do usuário, mede todos os corpos no próprio Fusion, anota os passos que ficaram com erro e restaura os valores originais, sem salvar. As variantes vêm de `~/fusion-timeline-export/variantes.json` (chave com o nome do documento, ou `"*"` para todos; cada variante é um objeto `{"parâmetro": "expressão"}`). Sem o arquivo, cada parâmetro inteiro sem unidade entre 1 e 20 é testado com o valor + 1, no máximo quatro.
+
+Exemplo de `variantes.json`:
+
+```json
+{
+  "Class_ Block (parametric generator) v9": [
+    {"width_blocks": "2", "length_blocks": "2"},
+    {"height": "70 mm"}
+  ]
+}
+```
+
+O conversor ganhou três fases depois da geometria:
+
+1. **Montagem.** Cria cada componente do Fusion (`component.create`) e leva para dentro dele as features e os corpos (`component.move_features`, que mantém o histórico). Depois fixa e posiciona as ocorrências como no Fusion (`occurrence.ground`, `occurrence.move` com `to_matrix`), recria as juntas mantendo as peças onde estão (`joint.as_built`, com o referencial da junta do Fusion: origem, eixo primário como z e secundário como x; limites de deslizamento em mm e de rotação em graus) e os grupos rígidos (`joint.rigid_group`). Tipos de junta do Fusion: 0 rígida, 1 revoluta, 2 deslizante, 3 cilíndrica, 4 pino e rasgo, 5 planar, 6 esférica.
+2. **Aparências.** `appearance.assign` com a cor e o nome da aparência de cada corpo.
+3. **Variantes.** Aplica os mesmos valores que o Fusion mediu (`parameters.change` num `batch` com `coalesce_parameters`), compara os volumes e restaura.
+
+O que se aprendeu nesta etapa:
+
+- **O SolidCraft não deixa uma feature de um componente operar sobre corpos de outro** ("Combine1 works on bodies that would be split between components"); o Fusion deixa. No Class Block e no block-four-fingerjoysticks, o Combine1 da base corta com os ganchos da tampa. Nesses casos o conversor move só os corpos para os componentes (`component.move_bodies`, com os corpos que existem no fim da timeline) e o histórico fica na raiz. Nos designs sem esse cruzamento (Button_Hall, Class_ Base), cada componente leva o próprio histórico.
+- A junta Slider 1 do Class Block (origem no vértice da tampa, eixo z para cima, limite mínimo 0) é recriada como `slider` entre `top:1` e `bottom:1`.
+- A montagem não muda nenhum volume (conferido em todos os designs).
+
 ## O que o Class Block é (para ler a timeline)
 
 - `bottom` (base) e `top` (tampa): blocos de `width_blocks × 50` por `length_blocks × 50` mm, cortados na altura `height / 2 + 10 mm`, com quinas arredondadas de 2 mm e paredes de `thickness`.

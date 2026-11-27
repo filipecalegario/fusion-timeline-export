@@ -21,7 +21,7 @@ import re
 import traceback
 
 SAIDA_BASE = os.path.expanduser("~/fusion-timeline-export")
-FORMATO = "fusion-timeline-export/2"
+FORMATO = "fusion-timeline-export/3"
 
 # atributos tentados quando um objeto nao tem tratamento especifico
 ATRIBUTOS_GENERICOS = [
@@ -412,6 +412,111 @@ class Exportador:
                 out.append(d)
         return out
 
+    # ------------------------------------------------------------------ montagem, aparencias, variantes
+    @staticmethod
+    def matriz_mm(m):
+        """Matrix3D do Fusion (translacao em cm) como lista de 16 numeros, translacao em mm."""
+        a = list(m.asArray())
+        for k in (3, 7, 11):
+            a[k] = round(a[k] * 10.0, 9)
+        return [round(v, 12) for v in a]
+
+    def montagem(self):
+        raiz = self.design.rootComponent
+        ocorrencias = []
+        for i in range(raiz.allOccurrences.count):
+            o = raiz.allOccurrences.item(i)
+            ocorrencias.append({
+                "nome": o.name,
+                "caminho": tenta(lambda: o.fullPathName),
+                "componente": tenta(lambda: o.component.name),
+                "pai": tenta(lambda: o.assemblyContext.name) if tenta(lambda: o.assemblyContext) else None,
+                "transform_mundo": tenta(lambda: self.matriz_mm(o.transform2)),
+                "transform_no_pai": tenta(lambda: self.matriz_mm(o.transform)),
+                "fixa": tenta(lambda: o.isGrounded),
+                "referenciada": tenta(lambda: o.isReferencedComponent),
+                "visivel": tenta(lambda: o.isLightBulbOn),
+            })
+        return {"raiz": raiz.name, "ocorrencias": ocorrencias}
+
+    @staticmethod
+    def cor(aparencia):
+        """Primeira cor da aparencia (#rrggbb e opacidade), quando ela tem uma."""
+        props = tenta(lambda: aparencia.appearanceProperties)
+        if props is None:
+            return None, None
+        for i in range(props.count):
+            p = props.item(i)
+            if tipo(p) == "ColorProperty":
+                c = tenta(lambda: p.value)
+                if c is not None:
+                    return "#%02x%02x%02x" % (c.red, c.green, c.blue), round(c.opacity / 255.0, 4)
+        return None, None
+
+    def aparencias(self):
+        saida = []
+        for ci in range(self.design.allComponents.count):
+            comp = self.design.allComponents.item(ci)
+            for bi in range(comp.bRepBodies.count):
+                b = comp.bRepBodies.item(bi)
+                ap = tenta(lambda: b.appearance)
+                cor, opacidade = self.cor(ap) if ap else (None, None)
+                saida.append({"componente": comp.name, "corpo": b.name,
+                              "aparencia": tenta(lambda: ap.name), "cor": cor, "opacidade": opacidade,
+                              "material": tenta(lambda: b.material.name)})
+        return saida
+
+    def variantes(self, pasta):
+        """Mede os corpos com outros valores de parametro e restaura os originais (nao salva).
+        As variantes vem de ~/fusion-timeline-export/variantes.json ({"<documento>" ou "*": [{nome: expressao}]});
+        sem o arquivo, cada parametro inteiro sem unidade (1 a 20) e testado com o valor + 1 (no maximo 4)."""
+        up = self.design.userParameters
+        nome_doc = tenta(lambda: self.app.activeDocument.name)
+        conjuntos = None
+        arquivo = os.path.join(SAIDA_BASE, "variantes.json")
+        if os.path.exists(arquivo):
+            try:
+                with open(arquivo, encoding="utf-8") as f:
+                    cfg = json.load(f)
+                conjuntos = cfg.get(nome_doc) or cfg.get("*")
+            except Exception as e:
+                self.avisos.append("variantes.json ilegivel: %s" % e)
+        if conjuntos is None:
+            conjuntos = []
+            for i in range(up.count):
+                p = up.item(i)
+                if (p.unit or "") == "" and re.fullmatch(r"\s*\d+\s*", p.expression or "") and 1 <= int(p.expression) <= 20:
+                    conjuntos.append({p.name: str(int(p.expression) + 1)})
+                if len(conjuntos) >= 4:
+                    break
+        originais = {up.item(i).name: up.item(i).expression for i in range(up.count)}
+        resultado = []
+        for conjunto in conjuntos:
+            r = {"parametros": conjunto, "erros": []}
+            try:
+                for nome, expr in conjunto.items():
+                    p = up.itemByName(nome)
+                    if p is None:
+                        r["erros"].append("parametro %s nao existe" % nome)
+                        continue
+                    p.expression = str(expr)
+                adsk.doEvents()
+                r["corpos"] = self.corpos()
+                r["erros_timeline"] = [
+                    tenta(lambda: self.design.timeline.item(k).name)
+                    for k in range(self.design.timeline.count)
+                    if tenta(lambda: self.design.timeline.item(k).healthState, 0) == 2]
+            except Exception as e:
+                r["erros"].append(str(e))
+            finally:
+                for nome in conjunto:
+                    p = up.itemByName(nome)
+                    if p is not None and nome in originais:
+                        tenta(lambda: setattr(p, "expression", originais[nome]))
+                adsk.doEvents()
+            resultado.append(r)
+        return resultado
+
     # ------------------------------------------------------------------ timeline
     def item(self, obj):
         ent = tenta(lambda: obj.entity)
@@ -523,6 +628,9 @@ class Exportador:
             "grupos_timeline": grupos,
             "timeline": passos,
             "corpos_final": self.corpos(),
+            "montagem": tenta(self.montagem),
+            "aparencias": tenta(self.aparencias, []),
+            "variantes": tenta(lambda: self.variantes(pasta), []),
             "avisos": self.avisos,
         }
         caminho = os.path.join(pasta, "timeline.json")

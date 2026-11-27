@@ -103,6 +103,9 @@ class Traducao:
         self.mapa_pontos = {}      # (sketch SolidCraft, ponto Fusion) -> ref SolidCraft
         self.feature_por_nome = {}  # nome Fusion -> nome SC (a mais recente)
         self.perfis_sc = {}        # nome do sketch no Fusion -> perfis do SolidCraft (sketch.inspect)
+        self.planos_def = {}       # plano de construcao do Fusion -> (base, expressao, valor em mm)
+        self.transf = {}           # sketch SolidCraft -> transformacao das coordenadas do Fusion
+        self.planos_criados = set()  # planos de construcao do Fusion que existem no SolidCraft
         comps = {}
         for passo in dados["timeline"]:
             for b in passo.get("corpos_apos") or []:
@@ -150,14 +153,37 @@ class Traducao:
         return n
 
     # ---------------------------------------------------------------- sketches
+    NOMEADOS = {"XY": ([1, 0, 0], [0, 1, 0]), "XZ": ([1, 0, 0], [0, 0, -1]), "YZ": ([0, 1, 0], [0, 0, 1])}
+    NORMAL_EIXO = {"XY": 2, "XZ": 1, "YZ": 0}
+
     def plano_sketch(self, sk):
+        """Plano do sketch no SolidCraft, preso ao que o move no Fusion sempre que possivel:
+        plano de origem pelo nome; plano de construcao deslocado de um plano de origem como plano
+        explicito com a origem em expressao (o sketch acompanha o parametro); plano de construcao
+        apoiado em face pelo nome do plano criado no SolidCraft; sketch em face (o Fusion nao
+        descreve a face) achado por raios na hora de rodar."""
         o, x, y = sk.get("origem"), sk.get("eixo_x"), sk.get("eixo_y")
         if o is None or x is None or y is None:
             return None
-        nomeados = {"XY": ([1, 0, 0], [0, 1, 0]), "XZ": ([1, 0, 0], [0, 0, -1]), "YZ": ([0, 1, 0], [0, 0, 1])}
-        for nome, (ex, ey) in nomeados.items():
+        ref = sk.get("plano") or {}
+        for nome, (ex, ey) in self.NOMEADOS.items():
             if quase(o, [0, 0, 0]) and quase(x, ex) and quase(y, ey):
                 return nome
+        if ref.get("ref") == "ConstructionPlane":
+            dfn = self.planos_def.get(ref.get("nome"))
+            if dfn and dfn[0] in self.NORMAL_EIXO and dfn[1] and ref.get("nome") in self.planos_criados:
+                k = self.NORMAL_EIXO[dfn[0]]
+                origem = list(o)
+                if abs(o[k] - dfn[2]) < 1e-6:
+                    origem[k] = dfn[1]
+                elif abs(o[k] + dfn[2]) < 1e-6:
+                    origem[k] = "-(%s)" % dfn[1]
+                return {"origin": origem, "x_dir": x, "y_dir": y}
+            if dfn and ref.get("nome") in self.planos_criados:
+                return {"_nomeado": self.feature_por_nome.get(ref.get("nome"), ref.get("nome"))}
+            return {"origin": o, "x_dir": x, "y_dir": y}
+        if not ref:
+            return {"_face": True, "origin": o, "x_dir": x, "y_dir": y}
         return {"origin": o, "x_dir": x, "y_dir": y}
 
     def curvas_em_perfis_usados(self, nome_sketch, sk, inicio):
@@ -220,19 +246,47 @@ class Traducao:
             else:
                 avisos.append("curva %s (%s) nao traduzida" % (c["id"], t))
                 continue
+            origem = c.get("origem_ref") if c.get("referencia") else None
+            proj = self.ref_projecao(origem)
+            if proj is not None:
+                # projecao de verdade, com vinculo: acompanha a aresta quando o modelo muda
+                cmd = {"command": "sketch.project", "params": {"refs": [proj], "construction": construcao},
+                       "_reserva": cmd}
             if assinatura in vistas:  # curva duplicada (projecao repetida): desenha uma vez so
                 primeira = vistas[assinatura]
                 if not construcao and primeira["params"].get("construction"):
                     # a mesma linha existe como projecao (construcao) e como curva desenhada que fecha
                     # um perfil: a desenhada vence, senao o perfil some (Sketch8 do Class_ Base)
                     primeira["params"]["construction"] = False
+                    if primeira.get("_reserva"):
+                        primeira["_reserva"]["params"]["construction"] = False
                 cmd = {"_alias": primeira["_curva"]["id"]}
             else:
                 vistas[assinatura] = cmd
             cmd["_curva"] = c
             cmds.append(cmd)
+        nas_curvas = {c.get(k) for c in sk["curvas"] for k in ("inicio", "fim", "centro")}
+        for pt in sk["pontos"]:
+            if pt.get("referencia") and pt["id"] not in nas_curvas:
+                proj = self.ref_projecao(pt.get("origem_ref"))
+                if proj is not None:
+                    cmds.append({"command": "sketch.project", "params": {"refs": [proj]}, "_ponto": pt})
         extras = self.extras_sketch(sk) if self.com_restricoes else []
         return cmds, extras, avisos
+
+    def ref_projecao(self, origem):
+        """Referencia do sketch.project para a origem exportada de uma entidade projetada."""
+        if not isinstance(origem, dict):
+            return None
+        if origem.get("ref") == "aresta" and origem.get("ponto_medio"):
+            return {"edge": origem["ponto_medio"]}
+        if origem.get("ref") == "vertice" and origem.get("ponto"):
+            return {"vertex": origem["ponto"]}
+        if origem.get("sketch") and origem.get("id"):
+            outro = self.sketch_atual.get(origem["sketch"])
+            if outro:
+                return {"_sketch_fusion": outro, "_id_fusion": origem["id"]}
+        return None
 
     def extras_sketch(self, sk):
         """Restricoes e cotas do Fusion como comandos do SolidCraft (refs resolvidas ao rodar)."""
@@ -544,13 +598,16 @@ class Traducao:
             df = dd.get("definition") or {}
             if df.get("tipo") == "ConstructionPlaneOffsetDefinition":
                 base = df.get("planarEntity") or {}
+                valor = ((df.get("offset") or {}).get("valor_interno") or 0) * 10.0
+                self.planos_def[passo["nome"]] = (base.get("nome") if base.get("ref") == "ConstructionPlane" else "face",
+                                                 self.expr(df.get("offset")), valor)
                 b = base.get("nome") if base.get("ref") == "ConstructionPlane" else {"face": base.get("ponto")}
                 return [{"command": "construct.plane.offset",
                          "params": {"base": b, "offset": self.expr(df.get("offset")), "name": nome}}], avisos
             return [], ["plano de construcao %s sem traducao" % df.get("tipo")]
 
         if t in ("Occurrence", "Joint", "AsBuiltJoint", "RigidGroup"):
-            return [], ["%s: componentes e juntas ainda nao sao traduzidos (os corpos ficam numa peca so)" % t]
+            return [], ["%s: traduzido na fase de montagem, depois da geometria" % t]
 
         return [], ["feature %s sem traducao" % t]
 
@@ -640,11 +697,112 @@ class Banco:
             out.append(ref)
         return out
 
+    async def acha_face(self, sk, corpos_ok=None):
+        """Uma face plana do modelo exatamente no plano do sketch: raios saindo de meio milimetro
+        de cada lado do plano, a partir de pontos do sketch e centroides dos perfis."""
+        o, x, y = sk["origem"], sk["eixo_x"], sk["eixo_y"]
+        n = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+        mundo = lambda u, v: [o[k] + u * x[k] + v * y[k] for k in range(3)]
+        cand = [p["xyz"][:2] for p in sk["pontos"] if not p.get("referencia")]
+        cand += [p["centroide"][:2] for p in sk["perfis"] if p.get("centroide")]
+        cand += [p["xyz"][:2] for p in sk["pontos"] if p.get("referencia")]
+        raios = []
+        for u, v in cand[:40]:
+            w = mundo(u, v)
+            for sg in (1, -1):
+                raios.append({"origin": [w[k] + sg * 0.5 * n[k] for k in range(3)], "dir": [-sg * n[k] for k in range(3)]})
+        if not raios:
+            return None
+        ok, res = await self.chama("execute", {"command": "view.pick", "params": {"rays": raios}})
+        for h in (res.get("hits") or []) if ok else []:
+            if h and abs(h.get("depth", 9) - 0.5) < 1e-4 and abs(sum(h["normal"][k] * n[k] for k in range(3))) > 0.9999:
+                # so faces de corpos do componente do sketch (faces de outro componente podem estar
+                # no mesmo plano, como as laterais da base e da tampa do Class Block)
+                if corpos_ok and h["body"] not in corpos_ok:
+                    continue
+                return {"face": h["point"], "body": h["body"], "index": h["face"]}
+        return None
+
+    def prepara_transformacao(self, nf, sk, plano_sc):
+        """Fusion (coordenadas do sketch) -> SolidCraft (coordenadas do sketch), pelos eixos dos dois."""
+        o, x, y = sk["origem"], sk["eixo_x"], sk["eixo_y"]
+        so, sx, sy = plano_sc["origin"], plano_sc["x_dir"], plano_sc["y_dir"]
+        dot = lambda a, b: sum(a[k] * b[k] for k in range(3))
+        R = [[dot(x, sx), dot(y, sx)], [dot(x, sy), dot(y, sy)]]
+        d = [o[k] - so[k] for k in range(3)]
+        t = [dot(d, sx), dot(d, sy)]
+        if abs(R[0][0]) > 0.9999 and abs(R[1][1]) > 0.9999:
+            eixos = "mesmos"
+        elif abs(R[0][1]) > 0.9999 and abs(R[1][0]) > 0.9999:
+            eixos = "trocados"
+        else:
+            eixos = "girados"
+        self.tr.transf[nf] = (R, t, eixos)
+
+    def xy(self, nf, p):
+        R, t, _ = self.tr.transf.get(nf, ([[1, 0], [0, 1]], [0, 0], "mesmos"))
+        return [round(R[0][0] * p[0] + R[0][1] * p[1] + t[0], 9), round(R[1][0] * p[0] + R[1][1] * p[1] + t[1], 9)]
+
     async def roda_sketch(self, passo, nome, registro):
         cmds, extras, avisos = self.tr.comandos_sketch(passo, nome)
         registro["avisos"] += avisos
         nf = nome  # chave: o nome unico do sketch no SolidCraft
+        sk = passo["sketch"]
+        if cmds and cmds[0]["command"] == "sketch.create":
+            criar = cmds.pop(0)
+            plano = criar["params"]["plane"]
+            if isinstance(plano, dict) and plano.get("_face"):
+                comp = passo.get("componente")
+                anteriores = self.tr.d["timeline"][passo["indice"] - 1].get("corpos_apos") or [] if passo["indice"] > 0 else []
+                corpos_ok = {self.tr.corpo(b["nome"], b.get("componente")) for b in anteriores if b.get("componente") == comp}
+                face = await self.acha_face(sk, corpos_ok or None)
+                if face:
+                    criar["params"]["plane"] = face
+                    registro["avisos"].append("sketch preso a face do corpo %s" % face["body"])
+                else:
+                    criar["params"]["plane"] = {k: plano[k] for k in ("origin", "x_dir", "y_dir")}
+                    registro["avisos"].append("face do sketch nao encontrada: plano fixo")
+            elif isinstance(plano, dict) and plano.get("_nomeado"):
+                criar["params"]["plane"] = plano["_nomeado"]
+            ok, _ = await self.executa("sketch.create", criar["params"], registro)
+            if ok:
+                ok2, ins = await self.chama("execute", {"command": "sketch.inspect", "params": {"sketch": nome}})
+                if ok2 and ins.get("plane"):
+                    self.prepara_transformacao(nf, sk, ins["plane"])
+                    if self.tr.transf[nf][2] == "girados":
+                        registro["avisos"].append("eixos do sketch girados em relacao ao Fusion: restricoes horizontal e vertical puladas")
+        def converte(prm):
+            for chave in ("center", "start", "end"):
+                if isinstance(prm.get(chave), list):
+                    prm[chave] = self.xy(nf, prm[chave])
+            if isinstance(prm.get("points"), list):
+                prm["points"] = [self.xy(nf, q) if isinstance(q, list) else q for q in prm["points"]]
+        projetadas = 0
         for cmd in cmds:
+            converte(cmd.get("params") or {})
+            if cmd.get("_reserva"):
+                converte(cmd["_reserva"].get("params") or {})
+            if cmd.get("command") == "sketch.project":
+                ref = cmd["params"]["refs"][0]
+                if "_sketch_fusion" in ref:
+                    sc_id = self.tr.mapa_curvas.get((ref["_sketch_fusion"], ref["_id_fusion"])) or                         self.tr.mapa_pontos.get((ref["_sketch_fusion"], ref["_id_fusion"]))
+                    cmd["params"]["refs"] = [{"sketch": ref["_sketch_fusion"], ("point" if "." in str(sc_id) or str(sc_id).startswith("p") else "curve"): sc_id}] if sc_id else []
+                if "_ponto" in cmd:
+                    if cmd["params"]["refs"]:
+                        ok, _ = await self.executa("sketch.project", cmd["params"], registro, opcional=True)
+                        projetadas += ok
+                    continue
+                c = cmd.get("_curva")
+                ok, res = (False, {})
+                if cmd["params"]["refs"]:
+                    ok, res = await self.executa("sketch.project", cmd["params"], registro, opcional=True)
+                criadas = (res.get("created") or {}).get("curves") or [] if ok else []
+                if criadas:
+                    projetadas += 1
+                    self.tr.mapa_curvas[(nf, c["id"])] = criadas[0]
+                    continue  # pontas casadas por posicao no fim (a projecao pode vir invertida)
+                cmd.update(cmd.pop("_reserva"))  # nao projetou: desenha a curva fixa, como antes
+            cmd.pop("_reserva", None)
             c = cmd.pop("_curva", None)
             if "_alias" in cmd:
                 self.tr.mapa_curvas[(nf, c["id"])] = self.tr.mapa_curvas.get((nf, cmd["_alias"]))
@@ -665,6 +823,20 @@ class Banco:
                 pares = [(c["centro"], sc + ".center")]
             for pf, ps in pares:
                 self.tr.mapa_pontos.setdefault((nf, pf), ps)
+        if projetadas:
+            registro["avisos"].append("%d geometrias projetadas com vinculo ao modelo" % projetadas)
+        # pontos do Fusion ainda sem par (pontas de projecoes, pontos projetados): casados pela posicao
+        ok, ins = await self.chama("execute", {"command": "sketch.inspect", "params": {"sketch": nome}})
+        if ok:
+            pts_sc = [(p_["id"], p_["at"]) for p_ in ins.get("points", []) if p_.get("at")]
+            for pt in sk["pontos"]:
+                chave = (nf, pt["id"])
+                if chave in self.tr.mapa_pontos:
+                    continue
+                alvo = self.xy(nf, pt["xyz"][:2])
+                perto = [pid for pid, at in pts_sc if abs(at[0] - alvo[0]) < 1e-5 and abs(at[1] - alvo[1]) < 1e-5]
+                if perto:
+                    self.tr.mapa_pontos[chave] = perto[0]
         for ex in extras:
             if "_pula" in ex:
                 registro["avisos"].append(ex["_pula"])
@@ -673,6 +845,15 @@ class Banco:
             if refs is None or len(set(map(str, refs))) < len(refs):
                 continue  # entidade nao desenhada, ou os dois lados ja sao o mesmo ponto
             forma = ex["_forma"]
+            eixos = self.tr.transf.get(nf, (None, None, "mesmos"))[2]
+            comando = ex["command"]
+            troca = {"sketch.constraint.horizontal": "sketch.constraint.vertical",
+                     "sketch.constraint.vertical": "sketch.constraint.horizontal"}
+            if comando in troca:
+                if eixos == "girados":
+                    continue
+                if eixos == "trocados":
+                    comando = troca[comando]
             if forma == "line":
                 params = {"line": refs[0]}
             elif forma == "points":
@@ -685,9 +866,15 @@ class Banco:
                 params = {"a": refs[0], "b": refs[1], "line": refs[2]}
             else:
                 params = {"entities": refs, "value": ex["_valor"], "scale_sketch": False}
-                if ex["_tipo"]:
-                    params["type"] = ex["_tipo"]
-            await self.executa(ex["command"], params, registro, opcional=True)
+                tipo = ex["_tipo"]
+                if tipo in ("horizontal", "vertical"):
+                    if eixos == "girados":
+                        tipo = None
+                    elif eixos == "trocados":
+                        tipo = "vertical" if tipo == "horizontal" else "horizontal"
+                if tipo:
+                    params["type"] = tipo
+            await self.executa(comando, params, registro, opcional=True)
         await self.executa("sketch.finish", {}, registro)
         # perfis que o SolidCraft encontrou, com area e centroide: casados com os do Fusion depois
         ok, res = await self.chama("execute", {"command": "sketch.inspect", "params": {"sketch": nome}})
@@ -697,6 +884,7 @@ class Banco:
         """Indice do perfil do SolidCraft com a mesma area e o mesmo centroide do perfil do Fusion."""
         if area is None or centroide is None:
             return None
+        centroide = self.xy(sk, centroide[:2])
         for pr in self.tr.perfis_sc.get(sk, []):
             c = pr.get("centroid_sketch") or [1e9, 1e9]
             if abs(pr["area_mm2"] - area) <= 1e-4 * max(area, 1) and math.hypot(c[0] - centroide[0], c[1] - centroide[1]) < 1e-3:
@@ -738,7 +926,7 @@ class Banco:
                         if all(pontos):
                             registro["erros"].pop()
                             registro["avisos"].append("perfis com o mesmo contorno: escolhidos pelo centroide do Fusion")
-                            params = dict(params, profiles=[{"point": c[:2]} for c in pontos])
+                            params = dict(params, profiles=[{"point": self.xy(params.get("sketch"), c[:2])} for c in pontos])
                             ok, res = await self.executa(cmd["command"], params, registro)
                     if not ok and cmd.get("_alternativa"):
                         # o kernel recusou: tenta a traducao alternativa e registra a troca
@@ -748,6 +936,8 @@ class Banco:
                         ok, res = await self.executa(alt["command"], self.resolve(alt["params"], registro), registro)
                     if ok:
                         tr.feature_por_nome[passo["nome"]] = nome
+                        if passo["tipo"] == "ConstructionPlane":
+                            tr.planos_criados.add(passo["nome"])
                         await self.renomeia(res.get("created_bodies") or [], anteriores, passo, registro)
                 if passo.get("suprimido") and len(self.roteiro) > n0:
                     await self.executa("timeline.suppress", {"feature": nome, "suppressed": True}, registro)
@@ -780,7 +970,7 @@ class Banco:
                         return None
                     sel.append({"curves": ids})
                 elif s.get("_ponto"):
-                    sel.append({"point": s["_ponto"][:2]})
+                    sel.append({"point": self.xy(sk, s["_ponto"][:2])})
                     registro["avisos"].append("perfil escolhido pelo centroide (indice nao exportado)")
             p["profiles"] = sel
         return self.resolve_eixo(p, sk, registro)

@@ -21,7 +21,7 @@ import re
 import traceback
 
 SAIDA_BASE = os.path.expanduser("~/fusion-timeline-export")
-FORMATO = "fusion-timeline-export/3"
+FORMATO = "fusion-timeline-export/4"
 
 # atributos tentados quando um objeto nao tem tratamento especifico
 ATRIBUTOS_GENERICOS = [
@@ -277,6 +277,16 @@ class Exportador:
             return {"tipo": t}
         return self.detalha(obj, prof)
 
+    def origem_ref(self, ent):
+        """A geometria do modelo de onde veio uma entidade projetada no sketch."""
+        ref = tenta(lambda: ent.referencedEntity)
+        if ref is None:
+            return None
+        try:
+            return self.descreve(ref, 1)
+        except Exception as e:
+            return {"erro": str(e)}
+
     # ------------------------------------------------------------------ sketches
     def sketch(self, sk):
         tabela = {}
@@ -299,6 +309,10 @@ class Exportador:
                 "fixo": tenta(lambda: p.isFixed),
                 "referencia": tenta(lambda: p.isReference),
             })
+            if pontos[-1]["referencia"]:
+                # de onde veio o ponto projetado (vertice do modelo, ponto de outro sketch...):
+                # o conversor projeta a mesma origem no SolidCraft, com vinculo
+                pontos[-1]["origem_ref"] = self.origem_ref(p)
 
         def pid(p):
             token = tenta(lambda: p.entityToken)
@@ -312,6 +326,8 @@ class Exportador:
                  "construcao": tenta(lambda: c.isConstruction),
                  "referencia": tenta(lambda: c.isReference),
                  "fixo": tenta(lambda: c.isFixed)}
+            if d["referencia"]:
+                d["origem_ref"] = self.origem_ref(c)
             try:
                 if t == "SketchLine":
                     d["inicio"] = pid(c.startSketchPoint)

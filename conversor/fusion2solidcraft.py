@@ -64,6 +64,24 @@ def lista(x):
     return x if isinstance(x, list) else [x]
 
 
+def ordena_parametros(params):
+    """Parametros do usuario em ordem de dependencia (o Fusion aceita citar um definido depois)."""
+    nomes = {p["param"] for p in params}
+    deps = {p["param"]: {n for n in re.findall(r"\b[A-Za-z_]\w*\b", p["expressao"] or "") if n in nomes and n != p["param"]}
+            for p in params}
+    feitos, saida = set(), []
+    restantes = list(params)
+    while restantes:
+        prontos = [p for p in restantes if deps[p["param"]] <= feitos]
+        if not prontos:  # ciclo: segue na ordem original
+            prontos = restantes[:1]
+        for p in prontos:
+            saida.append(p)
+            feitos.add(p["param"])
+            restantes.remove(p)
+    return saida
+
+
 class Traducao:
     """Transforma o timeline.json num plano de passos; cada passo e uma lista de comandos."""
 
@@ -81,6 +99,20 @@ class Traducao:
         self.mapa_pontos = {}      # (sketch Fusion, ponto Fusion) -> ref SolidCraft
         self.feature_por_nome = {}  # nome Fusion -> nome SC (a mais recente)
         self.perfis_sc = {}        # nome do sketch no Fusion -> perfis do SolidCraft (sketch.inspect)
+        comps = {}
+        for passo in dados["timeline"]:
+            for b in passo.get("corpos_apos") or []:
+                comps.setdefault(b["nome"], set()).add(b.get("componente"))
+        self.nomes_repetidos = {n for n, c in comps.items() if len(c) > 1}
+
+    def corpo(self, nome, componente):
+        """Nome do corpo no SolidCraft: o do Fusion, com o componente quando o nome se repete."""
+        if nome in self.nomes_repetidos and componente:
+            return "%s (%s)" % (nome, componente)
+        return nome
+
+    def corpo_ref(self, ref, componente_padrao=None):
+        return self.corpo(ref.get("nome") or ref.get("corpo"), ref.get("componente") or componente_padrao)
 
     # ---------------------------------------------------------------- expressoes e nomes
     def expr(self, p):
@@ -88,6 +120,7 @@ class Traducao:
         if p is None:
             return None
         e = p["expressao"] if isinstance(p, dict) else str(p)
+        e = e.replace(";", ",")  # o Fusion separa argumentos de funcao com ';' (max(3; x))
         for _ in range(10):
             novo = re.sub(r"\b([A-Za-z_]\w*)\b",
                           lambda m: "(" + self.parametros_modelo[m.group(1)] + ")"
@@ -269,11 +302,25 @@ class Traducao:
         alvo = contexto["corpos_componente"]
 
         def extrude_ou_revolve(cmd, params):
-            sketch, sel = self.alvo_perfis(dd)
             op = OPERACOES.get(dd.get("operation"), "new")
-            params.update({"sketch": "_SK:" + (sketch or ""), "profiles": sel, "operation": op, "name": nome})
-            if op in ("join", "cut", "intersect") and alvo:
-                params["targets"] = alvo
+            faces = [f for f in lista(dd.get("profile")) if isinstance(f, dict) and f.get("ref") == "face"]
+            if faces:
+                # o perfil e uma face plana do modelo, nao um sketch
+                params.update({"operation": op, "name": nome})
+                if len(faces) == 1:
+                    params["face"] = faces[0]["ponto"]
+                else:
+                    params["faces"] = [f["ponto"] for f in faces]
+                if faces[0].get("corpo"):
+                    params["face_body"] = self.corpo(faces[0]["corpo"], passo.get("componente"))
+            else:
+                sketch, sel = self.alvo_perfis(dd)
+                params.update({"sketch": "_SK:" + (sketch or ""), "profiles": sel, "operation": op, "name": nome})
+            participantes = [self.corpo_ref(b, passo.get("componente")) for b in lista(dd.get("participantBodies"))
+                             if isinstance(b, dict) and b.get("ref") == "corpo"]
+            if op in ("join", "cut", "intersect") and (participantes or alvo):
+                # o Fusion pode restringir a operacao a alguns corpos (participantBodies)
+                params["targets"] = participantes or alvo
             return [{"command": cmd, "params": params}]
 
         if t == "ExtrudeFeature":
@@ -294,6 +341,8 @@ class Traducao:
                     p["to_offset"] = off
             elif te == "ThroughAllExtentDefinition":
                 p["through_all"] = True
+                if ext.get("isPositiveDirection") is False:
+                    p["direction"] = "negative"
             else:
                 avisos.append("extensao %s sem traducao" % te)
             if dd.get("hasTwoExtents"):
@@ -303,7 +352,9 @@ class Traducao:
             if te_expr and not re.fullmatch(r"\s*0(\.0+)?\s*deg\s*", te_expr):
                 p["taper"] = te_expr
             st = (dd.get("startExtent") or {}).get("tipo")
-            if st and st != "ProfilePlaneStartDefinition":
+            if st == "OffsetStartDefinition":
+                p["start_offset"] = self.expr((dd.get("startExtent") or {}).get("offset"))
+            elif st and st != "ProfilePlaneStartDefinition":
                 avisos.append("inicio %s sem traducao" % st)
             return extrude_ou_revolve("solid.extrude", p), avisos
 
@@ -346,7 +397,7 @@ class Traducao:
                      "name": nome if k == 0 else "%s #%d" % (nome, k + 1)}
                 corpo = next((a.get("corpo") for a in lista(es.get("edges")) if a.get("corpo")), None)
                 if corpo:
-                    p["body"] = corpo
+                    p["body"] = self.corpo(corpo, passo.get("componente"))
                 cmds.append({"command": "solid.fillet", "params": p})
             return cmds, avisos
 
@@ -363,7 +414,7 @@ class Traducao:
                 p = {"edges": arestas, "distance": dist, "name": nome if k == 0 else "%s #%d" % (nome, k + 1)}
                 corpo = next((a.get("corpo") for a in lista(es.get("edges")) if a.get("corpo")), None)
                 if corpo:
-                    p["body"] = corpo
+                    p["body"] = self.corpo(corpo, passo.get("componente"))
                 cmds.append({"command": "solid.chamfer", "params": p})
             return cmds, avisos
 
@@ -378,7 +429,7 @@ class Traducao:
             p = {"plane": self.plano_ref(dd.get("mirrorPlane"), avisos), "name": nome}
             ents = lista(dd.get("inputEntities"))
             feats = [self.feature_por_nome.get(e["nome"], e["nome"]) for e in ents if e.get("ref") == "feature"]
-            corpos = [e["nome"] for e in ents if e.get("ref") == "corpo"]
+            corpos = [self.corpo_ref(e) for e in ents if e.get("ref") == "corpo"]
             if feats:
                 p["features"] = feats
             if corpos:
@@ -392,18 +443,29 @@ class Traducao:
             if feats:
                 p["features"] = feats
             else:
-                p["bodies"] = [e["nome"] for e in ents if e.get("ref") == "corpo"]
-            d1 = self.direcao(dd.get("directionOneEntity"), avisos)
-            p.update({"dir1": d1, "count1": self.expr(dd.get("quantityOne")),
-                      "spacing1": self.expr(dd.get("distanceOne"))})
+                p["bodies"] = [self.corpo_ref(e) for e in ents if e.get("ref") == "corpo"]
+            v1, v2 = dd.get("directionOne"), dd.get("directionTwo")
+            d1 = v1 if isinstance(v1, list) and len(v1) == 3 else self.direcao(dd.get("directionOneEntity"), avisos)
+            # patternDistanceType: 0 = extensao (a distancia e o comprimento total ocupado pelas
+            # copias), 1 = espacamento entre copias; o SolidCraft quer o espacamento
+            extensao = dd.get("patternDistanceType") == 0
+
+            def passo_entre(dist, qtd):
+                if extensao and dist and qtd:
+                    return "( %s ) / max(1, ( %s ) - 1)" % (dist, qtd)
+                return dist
+            q1 = self.expr(dd.get("quantityOne"))
+            p.update({"dir1": d1, "count1": q1, "spacing1": passo_entre(self.expr(dd.get("distanceOne")), q1)})
             q2 = self.expr(dd.get("quantityTwo"))
             if q2 and q2.strip() != "1":
-                d2 = self.direcao(dd.get("directionTwoEntity"), avisos) if dd.get("directionTwoEntity") else None
+                d2 = v2 if isinstance(v2, list) and len(v2) == 3 else (
+                    self.direcao(dd.get("directionTwoEntity"), avisos) if dd.get("directionTwoEntity") else None)
                 if d2 is None:
                     d2 = norma([-d1[1], d1[0], 0]) if abs(d1[2]) < 0.9 else [1, 0, 0]
                     avisos.append("segunda direcao do padrao deduzida (perpendicular a primeira)")
-                p.update({"dir2": d2, "count2": q2, "spacing2": self.expr(dd.get("distanceTwo"))})
-            avisos.append("sentido do padrao tirado da entidade de direcao do Fusion: confira com mais de 1 bloco")
+                p.update({"dir2": d2, "count2": q2, "spacing2": passo_entre(self.expr(dd.get("distanceTwo")), q2)})
+            if not isinstance(v1, list):
+                avisos.append("sentido do padrao tirado da entidade de direcao (exportacao v1): confira com mais de 1 bloco")
             return [{"command": "solid.pattern.rectangular", "params": p}], avisos
 
         if t == "CircularPatternFeature":
@@ -413,21 +475,21 @@ class Traducao:
             if feats:
                 p["features"] = feats
             else:
-                p["bodies"] = [e["nome"] for e in ents if e.get("ref") == "corpo"]
+                p["bodies"] = [self.corpo_ref(e) for e in ents if e.get("ref") == "corpo"]
             if dd.get("totalAngle"):
                 p["angle"] = self.expr(dd.get("totalAngle"))
             return [{"command": "solid.pattern.circular", "params": p}], avisos
 
         if t == "CombineFeature":
-            p = {"target": (dd.get("targetBody") or {}).get("nome"),
-                 "tools": [b["nome"] for b in lista(dd.get("toolBodies"))],
+            p = {"target": self.corpo_ref(dd.get("targetBody") or {}),
+                 "tools": [self.corpo_ref(b) for b in lista(dd.get("toolBodies"))],
                  "operation": OPERACOES.get(dd.get("operation"), "join"),
                  "keep_tools": bool(dd.get("isKeepToolBodies")), "name": nome}
             return [{"command": "solid.combine", "params": p}], avisos
 
         if t == "MoveFeature":
             m = dd.get("transform") or (dd.get("definition") or {}).get("transform")
-            corpos = [b["nome"] for b in lista(dd.get("inputEntities")) if b.get("ref") == "corpo"]
+            corpos = [self.corpo_ref(b) for b in lista(dd.get("inputEntities")) if b.get("ref") == "corpo"]
             if not m:
                 return [], ["movimento sem matriz exportada"]
             mat = [[round(m[4 * r + c], 12) if c < 3 else round(m[4 * r + 3] * 10.0, 9) for c in range(4)]
@@ -435,15 +497,23 @@ class Traducao:
             return [{"command": "solid.move", "params": {"bodies": corpos, "matrix": mat, "name": nome}}], avisos
 
         if t == "CopyPasteBody":
-            corpos = [b["nome"] for b in lista(dd.get("sourceBody")) if b.get("ref") == "corpo"]
+            corpos = [self.corpo_ref(b) for b in lista(dd.get("sourceBody")) if b.get("ref") == "corpo"]
             return [{"command": "solid.move", "params": {"bodies": corpos, "copy": True, "name": nome}}], avisos
 
         if t == "OffsetFacesFeature":
-            faces = [f["ponto"] for f in lista(dd.get("faces") or dd.get("inputEntities")) if isinstance(f, dict) and f.get("ref") == "face"]
+            faces = [f["ponto"] for f in lista(dd.get("inputFaces") or dd.get("faces") or dd.get("inputEntities")) if isinstance(f, dict) and f.get("ref") == "face"]
+            ant = (contexto.get("anterior") or {})
+            da = ant.get("dados") or {}
+            alternativa = None
+            if ant.get("tipo") == "CombineFeature" and da.get("operation") == 1 and da.get("isKeepToolBodies"):
+                dist0 = self.expr(dd.get("distance")).strip()
+                folga0 = dist0[1:].strip() if dist0.startswith("-") else "-(" + dist0 + ")"
+                alternativa = {"command": "solid.combine", "params": {
+                    "target": self.corpo_ref(da.get("targetBody") or {}),
+                    "tools": [self.corpo_ref(b) for b in lista(da.get("toolBodies"))], "operation": "cut",
+                    "keep_tools": True, "offset": folga0, "name": nome}}
             if not faces:
-                ant = (contexto.get("anterior") or {})
-                da = ant.get("dados") or {}
-                if ant.get("tipo") == "CombineFeature" and da.get("operation") == 1 and da.get("isKeepToolBodies"):
+                if alternativa:
                     # reserva (exportacao v1): a folga de um encaixe feito por Combine cortando com os
                     # ganchos vira o mesmo corte com os ganchos engordados (diferenca nos cantos)
                     dist = self.expr(dd.get("distance")).strip()
@@ -455,10 +525,10 @@ class Traducao:
                         "faces do OffsetFaces nao exportadas: traduzido como corte com folga %s (aproximado nos cantos)" % folga]
                 return [], ["faces do OffsetFaces nao exportadas: reexporte com o script v2"]
             p = {"faces": faces, "distance": self.expr(dd.get("distance")), "name": nome}
-            corpo = next((f.get("corpo") for f in lista(dd.get("faces") or dd.get("inputEntities")) if isinstance(f, dict)), None)
+            corpo = next((f.get("corpo") for f in lista(dd.get("inputFaces") or dd.get("faces") or dd.get("inputEntities")) if isinstance(f, dict)), None)
             if corpo:
-                p["body"] = corpo
-            return [{"command": "solid.offset_face", "params": p}], avisos
+                p["body"] = self.corpo(corpo, passo.get("componente"))
+            return [{"command": "solid.offset_face", "params": p, "_alternativa": alternativa}], avisos
 
         if t == "ConstructionPlane":
             df = dd.get("definition") or {}
@@ -626,9 +696,9 @@ class Banco:
     async def roda(self):
         tr, d = self.tr, self.tr.d
         tr.sketches_todos = {p["nome"]: p["sketch"] for p in d["timeline"] if p.get("sketch")}
-        for p in d["parametros_usuario"]:
+        for p in ordena_parametros(d["parametros_usuario"]):
             un = p.get("unidade") or ""
-            params = {"name": p["param"], "expression": p["expressao"]}
+            params = {"name": p["param"], "expression": tr.expr(p)}
             if not un:
                 params["unit"] = ""
             await self.executa("parameters.add", params, {"erros": [], "avisos": []})
@@ -643,7 +713,8 @@ class Banco:
                 await self.roda_sketch(passo, nome, registro)
             else:
                 comp = passo.get("componente")
-                ctx = {"corpos_componente": [b["nome"] for b in anteriores if b.get("componente") == comp and b.get("solido")],
+                ctx = {"corpos_componente": [tr.corpo(b["nome"], b.get("componente")) for b in anteriores
+                                             if b.get("componente") == comp and b.get("solido")],
                        "anterior": d["timeline"][i - 1] if i > 0 else None}
                 cmds, avisos = tr.comandos_feature(passo, i, nome, ctx)
                 registro["avisos"] += avisos
@@ -659,6 +730,12 @@ class Banco:
                             registro["avisos"].append("perfis com o mesmo contorno: escolhidos pelo centroide do Fusion")
                             params = dict(params, profiles=[{"point": c[:2]} for c in pontos])
                             ok, res = await self.executa(cmd["command"], params, registro)
+                    if not ok and cmd.get("_alternativa"):
+                        # o kernel recusou: tenta a traducao alternativa e registra a troca
+                        erro = registro["erros"].pop()
+                        registro["avisos"].append("recusado (%s); usada a alternativa %s" % (erro[:160], cmd["_alternativa"]["command"]))
+                        alt = cmd["_alternativa"]
+                        ok, res = await self.executa(alt["command"], self.resolve(alt["params"], registro), registro)
                     if ok:
                         tr.feature_por_nome[passo["nome"]] = nome
                         await self.renomeia(res.get("created_bodies") or [], anteriores, passo, registro)
@@ -722,12 +799,14 @@ class Banco:
             c = [(m["bbox"]["min"][k] + m["bbox"]["max"][k]) / 2 for k in range(3)]
             melhor = min(livres, key=lambda b: sum((centro_caixa(b)[k] - c[k]) ** 2 for k in range(3)))
             livres.remove(melhor)
-            if melhor["nome"] != nome_sc:
-                await self.executa("body.rename", {"body": nome_sc, "name": melhor["nome"]}, registro, opcional=True)
+            alvo = self.tr.corpo(melhor["nome"], melhor.get("componente"))
+            if alvo != nome_sc:
+                await self.executa("body.rename", {"body": nome_sc, "name": alvo}, registro, opcional=True)
 
     async def compara(self, passo, registro):
         medidas = await self.medir()
-        fusion = {b["nome"]: b.get("volume_mm3") for b in passo.get("corpos_apos") or [] if b.get("solido")}
+        fusion = {self.tr.corpo(b["nome"], b.get("componente")): b.get("volume_mm3")
+                  for b in passo.get("corpos_apos") or [] if b.get("solido")}
         sc = {n: b.get("volume_mm3") for n, b in medidas.items()}
         vf, vs = sum(v or 0 for v in fusion.values()), sum(v or 0 for v in sc.values())
         registro["volume_fusion"], registro["volume_solidcraft"] = round(vf, 4), round(vs, 4)

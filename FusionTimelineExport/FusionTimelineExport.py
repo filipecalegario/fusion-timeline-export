@@ -491,9 +491,16 @@ class Exportador:
         finally:
             tl.markerPosition = marcador_original
         for d in passos:
+            if d.get("mensagem_saude"):
+                # o proprio Fusion acusa problema neste passo (referencia perdida, calculo falhou)
+                self.avisos.append("item %d (%s): o Fusion acusa: %s" % (
+                    d["indice"], d["nome"], re.sub(r"<[^>]+>", " ", d["mensagem_saude"])[:160]))
             if d.get("erro"):
                 self.avisos.append("item %d (%s): erro ao ler" % (d["indice"], d["nome"]))
-            elif (d.get("dados") or {}).get("_erros"):
+            elif (d.get("dados") or {}).get("_erros") and d.get("tipo") not in (
+                    "Occurrence", "Joint", "AsBuiltJoint", "RigidGroup", "Snapshot"):
+                # propriedades de componentes e juntas que o Fusion nao expoe fora do passo nao
+                # fazem falta para reconstruir: ficam so em _erros, sem virar aviso
                 self.avisos.append("item %d (%s): atributos nao lidos: %s" % (
                     d["indice"], d["nome"], ", ".join(sorted(d["dados"]["_erros"]))))
 

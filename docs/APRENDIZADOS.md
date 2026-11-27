@@ -95,6 +95,35 @@ A versão 1 lia uma lista fixa de atributos e perdeu três coisas: as faces do O
 - `sketch.inspect` devolve perfis com área e centroide, ids de curvas e pontos, restrições e graus de liberdade.
 - Cor: `appearance.assign {bodies, color: "#rrggbb", name, pbr: {metallic, roughness, dielectric_ior}}`. A tampa `top` do `converted.sc` está com um vermelho **provisório** (`#D7263D`, fosco, roughness 0,6), porque o código do vermelho do Probatio não foi encontrado: o "Guia de identidade visual.pdf" em `Dropbox/RUMOS PROBATIO 2017/LOGO/MARCA` está com 0 byte. O script de exportação ainda não lê aparências do Fusion.
 
+## Rodada com outros designs (27/11/2026, script v2)
+
+Filipe exportou mais seis designs com o script v2: `block-four-fingerjoysticks`, `Button_Hall_2.0_Parametric v7`, `Class_ Base (parametric generator) v6`, `Class_ Base (parametric generator) v2026`, `Instance_ Base 3x3 3mm v22` e `4 DoF Joystick`. Nenhum passo deu erro de leitura. O que a rodada ensinou:
+
+- **O script v2 cumpriu o que prometia.** O eixo das revoluções veio com geometria, as cotas de ângulo com as duas linhas, as faces do OffsetFaces num campo que a lista fixa não conhecia (`inputFaces`), e os padrões com o vetor de direção efetivo (`directionOne`, `directionTwo`). Os vetores confirmaram os sentidos escolhidos à mão no Class Block.
+- **Avisos de "atributos não lidos" em Occurrence e Joint são ruído:** são propriedades de componentes que o Fusion não expõe no estado anterior ao passo. O script agora deixa esses casos só em `_erros` e, em compensação, põe nos avisos as mensagens de saúde que o próprio Fusion dá para um passo (referência perdida, cálculo que falhou).
+- **Problemas no próprio design do Fusion aparecem na exportação.** O `Class_ Base v2026` tem sketches com o plano perdido ("The sketch plane is lost, Cache is used"), padrões sem a feature de origem e um Combine com as ferramentas perdidas ("Compute Failed"); os atributos que não puderam ser lidos (`profile` da Extrude9, Extrude12 e Extrude5, `targetBody` do Combine1) são consequência disso. O `Button_Hall v7` tem um plano (Plane2) com referência perdida, mas converte inteiro.
+- **Parâmetros do usuário fora de ordem:** o Fusion aceita um parâmetro citar outro definido depois (`length = outerLength`); o SolidCraft não. O conversor cria os parâmetros em ordem de dependência.
+- **Separador de argumentos:** o Fusion escreve `max(3; x)`; o conversor troca `;` por `,`.
+- **Nomes de corpo repetidos entre componentes** (três `Body1` no Button_Hall): quando um nome aparece em mais de um componente, o corpo vira `Body1 (Ring)`.
+- **Padrão por extensão:** `patternDistanceType` 0 quer dizer que a distância é o comprimento total ocupado pelas cópias; 1 é o espaçamento entre cópias. O SolidCraft quer o espaçamento: `distância / (quantidade - 1)`.
+- **Atravessar tudo para o lado negativo:** `ThroughAllExtentDefinition` com `isPositiveDirection: false` vira `direction: "negative"`.
+- **Corpos participantes:** quando o Fusion restringe uma extrusão a alguns corpos (`participantBodies`), o corte vale só para eles; sem isso o conversor cortava todos os corpos do componente.
+- **Extrusão a partir de face:** o perfil pode ser uma face plana do modelo (`profile` com `ref: face`); vira `face` e `face_body`. Início deslocado (`OffsetStartDefinition`) vira `start_offset`.
+- **Kernel do SolidCraft recusa deslocar faces com vizinhas curvas** ("no certified bound"). Quando isso acontece no OffsetFaces depois de um Combine que corta mantendo as ferramentas, o conversor usa a alternativa do corte com folga.
+- **Componentes inseridos de fora** (`Component Insert`, como o joystick R400B-M4 e as placas Arduino no `4 DoF Joystick`) não têm histórico para reconstruir; precisariam vir como STEP.
+
+Situação depois da rodada:
+
+| Design | Passos que conferem | Primeiro problema |
+|---|---|---|
+| Class_ Block v9 | 47 de 47 | nenhum |
+| block-four-fingerjoysticks | 55 de 55 | nenhum |
+| Button_Hall_2.0_Parametric v7 | 34 de 34 | nenhum |
+| Class_ Base v6 | 47 de 50 | Extrude2: perfil do Sketch8 não encontrado |
+| Instance_ Base 3x3 3mm v22 | 47 de 88 | Extrude2: perfil do Sketch8 não encontrado |
+| Class_ Base v2026 | 20 de 83 | Extrude9: perfil ilegível por referência perdida no próprio Fusion |
+| 4 DoF Joystick | 47 de 79 | componente inserido de fora (R400B-M4) |
+
 ## O que o Class Block é (para ler a timeline)
 
 - `bottom` (base) e `top` (tampa): blocos de `width_blocks × 50` por `length_blocks × 50` mm, cortados na altura `height / 2 + 10 mm`, com quinas arredondadas de 2 mm e paredes de `thickness`.

@@ -93,6 +93,7 @@ A versão 1 lia uma lista fixa de atributos e perdeu três coisas: as faces do O
 - `body_topology` com `faces: "cylinders"` mostra onde ficou cada furo (volume não prova posição).
 - As skills oficiais (`skill_reference`: `solidcraft-modeling`, `solidcraft-editing`, `solidcraft-checking`, `solidcraft-mechanisms`) trazem as armadilhas conhecidas; vale ler antes de modelar.
 - `sketch.inspect` devolve perfis com área e centroide, ids de curvas e pontos, restrições e graus de liberdade.
+- Cor: `appearance.assign {bodies, color: "#rrggbb", name, pbr: {metallic, roughness, dielectric_ior}}`. A tampa `top` do `converted.sc` está com um vermelho **provisório** (`#D7263D`, fosco, roughness 0,6), porque o código do vermelho do Probatio não foi encontrado: o "Guia de identidade visual.pdf" em `Dropbox/RUMOS PROBATIO 2017/LOGO/MARCA` está com 0 byte. O script de exportação ainda não lê aparências do Fusion.
 
 ## O que o Class Block é (para ler a timeline)
 

@@ -93,10 +93,14 @@ class Traducao:
                                   if p["param"] not in self.parametros_usuario}
         self.nomes_usados = set()
         self.nome_sc = {}          # indice do passo do Fusion -> nome no SolidCraft
-        self.sketches = {}         # nome do sketch no Fusion -> dados do sketch (o mais recente)
-        self.sketch_sc = {}        # nome do sketch no Fusion -> nome no SolidCraft
-        self.mapa_curvas = {}      # (sketch Fusion, id Fusion) -> id SolidCraft (preenchido ao rodar)
-        self.mapa_pontos = {}      # (sketch Fusion, ponto Fusion) -> ref SolidCraft
+        # o Fusion repete nomes de sketch em componentes diferentes (dois "Sketch8" no Class_ Base):
+        # tudo fica guardado pelo nome unico do SolidCraft, e a referencia do Fusion (so o nome)
+        # aponta para o sketch mais recente com aquele nome
+        self.sketches = {}         # nome do sketch no SolidCraft -> dados do sketch
+        self.sketch_atual = {}     # nome do sketch no Fusion -> nome no SolidCraft (o mais recente)
+        self.sketch_sc = {}        # nome no SolidCraft -> nome no SolidCraft (compatibilidade)
+        self.mapa_curvas = {}      # (sketch SolidCraft, id Fusion) -> id SolidCraft (preenchido ao rodar)
+        self.mapa_pontos = {}      # (sketch SolidCraft, ponto Fusion) -> ref SolidCraft
         self.feature_por_nome = {}  # nome Fusion -> nome SC (a mais recente)
         self.perfis_sc = {}        # nome do sketch no Fusion -> perfis do SolidCraft (sketch.inspect)
         comps = {}
@@ -156,15 +160,15 @@ class Traducao:
                 return nome
         return {"origin": o, "x_dir": x, "y_dir": y}
 
-    def curvas_em_perfis_usados(self, nome_sketch):
-        """Ids das curvas que aparecem em lacos de perfis usados por alguma feature."""
+    def curvas_em_perfis_usados(self, nome_sketch, sk, inicio):
+        """Ids das curvas que aparecem em lacos de perfis usados por features seguintes, ate o
+        proximo sketch com o mesmo nome no Fusion."""
         usadas = set()
-        for passo in self.d["timeline"]:
+        for passo in self.d["timeline"][inicio + 1:]:
+            if passo["tipo"] == "Sketch" and passo["nome"] == nome_sketch:
+                break
             for pr in self.perfis_de(passo.get("dados") or {}):
                 if pr.get("sketch") != nome_sketch:
-                    continue
-                sk = self.sketches_todos.get(nome_sketch)
-                if not sk:
                     continue
                 for perfil in sk["perfis"]:
                     if perfil["indice"] == pr.get("indice"):
@@ -182,10 +186,11 @@ class Traducao:
         """Geometria do sketch. Devolve (comandos, extras): extras sao restricoes e cotas."""
         sk = passo["sketch"]
         nf = passo["nome"]
-        self.sketches[nf] = sk
-        self.sketch_sc[nf] = nome
+        self.sketches[nome] = sk
+        self.sketch_atual[nf] = nome
+        self.sketch_sc[nome] = nome
         pontos = {p["id"]: p for p in sk["pontos"]}
-        usadas = self.curvas_em_perfis_usados(nf)
+        usadas = self.curvas_em_perfis_usados(nf, sk, passo["indice"])
         cmds = []
         plano = self.plano_sketch(sk)
         if plano is None:
@@ -215,10 +220,15 @@ class Traducao:
             else:
                 avisos.append("curva %s (%s) nao traduzida" % (c["id"], t))
                 continue
-            if assinatura in vistas:  # curva duplicada (projecao repetida): usa a primeira
-                cmd = {"_alias": vistas[assinatura]}
+            if assinatura in vistas:  # curva duplicada (projecao repetida): desenha uma vez so
+                primeira = vistas[assinatura]
+                if not construcao and primeira["params"].get("construction"):
+                    # a mesma linha existe como projecao (construcao) e como curva desenhada que fecha
+                    # um perfil: a desenhada vence, senao o perfil some (Sketch8 do Class_ Base)
+                    primeira["params"]["construction"] = False
+                cmd = {"_alias": primeira["_curva"]["id"]}
             else:
-                vistas[assinatura] = c["id"]
+                vistas[assinatura] = cmd
             cmd["_curva"] = c
             cmds.append(cmd)
         extras = self.extras_sketch(sk) if self.com_restricoes else []
@@ -279,8 +289,8 @@ class Traducao:
         """Perfis do Fusion -> selecao do SolidCraft pelas curvas do laco externo."""
         sel, sketch = [], None
         for pr in self.perfis_de(dados):
-            sk = self.sketches.get(pr["sketch"])
-            sketch = pr["sketch"]
+            sketch = self.sketch_atual.get(pr["sketch"], pr["sketch"])
+            sk = self.sketches.get(sketch)
             perfil = None
             if sk is not None and pr.get("indice") is not None:
                 perfil = next((p for p in sk["perfis"] if p["indice"] == pr["indice"]), None)
@@ -365,7 +375,7 @@ class Traducao:
                 # reserva (exportacao v1): o eixo e a unica linha reta do laco do perfil,
                 # o caso do meio-disco fechado pelo proprio eixo
                 for pr in self.perfis_de(dd):
-                    sk = self.sketches.get(pr["sketch"]) or {}
+                    sk = self.sketches.get(self.sketch_atual.get(pr["sketch"])) or {}
                     perfil = next((x for x in sk.get("perfis", []) if x["indice"] == pr.get("indice")), None)
                     curvas = {c["id"]: c for c in sk.get("curvas", [])}
                     linhas = []
@@ -633,7 +643,7 @@ class Banco:
     async def roda_sketch(self, passo, nome, registro):
         cmds, extras, avisos = self.tr.comandos_sketch(passo, nome)
         registro["avisos"] += avisos
-        nf = passo["nome"]
+        nf = nome  # chave: o nome unico do sketch no SolidCraft
         for cmd in cmds:
             c = cmd.pop("_curva", None)
             if "_alias" in cmd:

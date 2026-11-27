@@ -110,6 +110,8 @@ Filipe exportou mais seis designs com o script v2: `block-four-fingerjoysticks`,
 - **Corpos participantes:** quando o Fusion restringe uma extrusão a alguns corpos (`participantBodies`), o corte vale só para eles; sem isso o conversor cortava todos os corpos do componente.
 - **Extrusão a partir de face:** o perfil pode ser uma face plana do modelo (`profile` com `ref: face`); vira `face` e `face_body`. Início deslocado (`OffsetStartDefinition`) vira `start_offset`.
 - **Kernel do SolidCraft recusa deslocar faces com vizinhas curvas** ("no certified bound"). Quando isso acontece no OffsetFaces depois de um Combine que corta mantendo as ferramentas, o conversor usa a alternativa do corte com folga.
+- **Nomes de sketch repetidos entre componentes** (dois `Sketch8` no Class_ Base): o conversor guarda curvas, pontos e perfis pelo nome único do SolidCraft, e uma referência do Fusion (que só traz o nome) aponta para o sketch mais recente com aquele nome. As curvas que contam como usadas por perfis são procuradas só até o próximo sketch com o mesmo nome.
+- **A mesma linha duas vezes no sketch**, uma projetada (desenhada como construção) e outra desenhada de verdade fechando um perfil: entre duplicatas, se qualquer uma for curva de verdade, a desenhada é de verdade. Antes, a primeira (a de construção) vencia e o perfil sumia; foi isso que travou a Extrude2 do Class_ Base.
 - **Componentes inseridos de fora** (`Component Insert`, como o joystick R400B-M4 e as placas Arduino no `4 DoF Joystick`) não têm histórico para reconstruir; precisariam vir como STEP.
 
 Situação depois da rodada:
@@ -119,8 +121,8 @@ Situação depois da rodada:
 | Class_ Block v9 | 47 de 47 | nenhum |
 | block-four-fingerjoysticks | 55 de 55 | nenhum |
 | Button_Hall_2.0_Parametric v7 | 34 de 34 | nenhum |
-| Class_ Base v6 | 47 de 50 | Extrude2: perfil do Sketch8 não encontrado |
-| Instance_ Base 3x3 3mm v22 | 47 de 88 | Extrude2: perfil do Sketch8 não encontrado |
+| Class_ Base v6 | 50 de 50 | nenhum |
+| Instance_ Base 3x3 3mm v22 | 50 de 88 | Combine1: o corpo `Bottom` do Fusion não aparece |
 | Class_ Base v2026 | 20 de 83 | Extrude9: perfil ilegível por referência perdida no próprio Fusion |
 | 4 DoF Joystick | 47 de 79 | componente inserido de fora (R400B-M4) |
 

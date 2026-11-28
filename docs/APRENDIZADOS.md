@@ -176,6 +176,20 @@ Os scripts usados na conversão manual (clientes MCP em Python que abrem o `.sc`
 
 Para medir passo a passo uma variante no SolidCraft: abrir o `.sc` sem janela, aplicar os parâmetros com `coalesce_parameters`, e para cada posição `timeline.roll_to {"position": i}` seguido de `measure {"summary": true}`. Foi assim que a pega apareceu: Revolve1, Revolve2 e Mirror9 não mudavam o volume com altura 70.
 
+## Do JSON para código: Replicad (27/11/2026)
+
+O Class Block também foi reescrito em Replicad (OpenCascade no navegador), no editor paramétrico do Probatio, a partir da mesma timeline. Os testes comparam o volume de cada peça com os `corpos_apos` do Fusion em pontos intermediários da timeline, com tolerância relativa de 5 × 10⁻⁵, nas variantes 1 × 1, altura 70 e 2 × 2. O que valeu registrar:
+
+- **Fillet + Shell** de uma caixa com cantos de raio 2 e parede 2 é uma caixa arredondada menos uma caixa interna de cantos vivos (raio `2 - thickness`). Dá o volume exato do Fusion.
+- **Revolve de meio disco 90° em torno do diâmetro** é um quarto de esfera: a pega inteira (Revolve1, Revolve2 e Mirror9) vira o corte de uma esfera de raio 9 centrada na aresta superior.
+- **Arcos de sketch:** no SolidCraft, cada arco vai de início a fim no sentido anti-horário. Para traduzir, calcular o ponto médio do arco nesse sentido e usar `threePointsArcTo`. Conferir pela área do perfil (o gancho tem 23,7651 mm²; o sentido errado dá 2,78).
+- **`Drawing.offset` do Replicad não é confiável para perfis com segmentos muito curtos:** o mesmo perfil do gancho deu 26,50 mm² numa posição e 13,30 em outra, inclusive na origem. `sketchFaceOffset(face, d)`, que usa o offset de face do OpenCascade, deu o mesmo valor em todas as posições.
+- **Rodar o OpenCascade no vitest (Node):** importar `replicad-opencascadejs/src/replicad_single.js` e passar `locateFile` com o caminho do `.wasm` resolvido por `createRequire`; o arquivo de teste leva `// @vitest-environment node`.
+- **Um `trace(step, part, shape)` no construtor** permite medir o modelo depois de cada grupo de features e comparar com o Fusion; foi assim que o erro do offset apareceu (o fundo perdia 15 mil mm³ num passo só).
+- O furo `customisable` (0,1 × 0,1 mm) tira 0,02 mm³ no Replicad, mas nem o Fusion nem o SolidCraft mostram essa variação no volume.
+
+Na mesma rodada, a moldura da parede (`skirt_side`) no SolidCraft passou a subir com `height`: a cota que fixava o retângulo em z = 8 mm virou `height / 2 - thickness - 18 mm`, porque o encaixe lateral do ímã fica em `height / 2 - 6 mm`.
+
 ## O que o Class Block é (para ler a timeline)
 
 - `bottom` (base) e `top` (tampa): blocos de `width_blocks × 50` por `length_blocks × 50` mm, cortados na altura `height / 2 + 10 mm`, com quinas arredondadas de 2 mm e paredes de `thickness`.

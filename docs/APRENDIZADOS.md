@@ -186,7 +186,7 @@ O Class Block também foi reescrito em Replicad (OpenCascade no navegador), no e
 - **`Drawing.offset` do Replicad não é confiável para perfis com segmentos muito curtos:** o mesmo perfil do gancho deu 26,50 mm² numa posição e 13,30 em outra, inclusive na origem. `sketchFaceOffset(face, d)`, que usa o offset de face do OpenCascade, deu o mesmo valor em todas as posições.
 - **Rodar o OpenCascade no vitest (Node):** importar `replicad-opencascadejs/src/replicad_single.js` e passar `locateFile` com o caminho do `.wasm` resolvido por `createRequire`; o arquivo de teste leva `// @vitest-environment node`.
 - **Um `trace(step, part, shape)` no construtor** permite medir o modelo depois de cada grupo de features e comparar com o Fusion; foi assim que o erro do offset apareceu (o fundo perdia 15 mil mm³ num passo só).
-- O furo `customisable` (0,1 × 0,1 mm) tira 0,02 mm³ no Replicad, mas nem o Fusion nem o SolidCraft mostram essa variação no volume.
+- **Conferir `suprimido` antes de traduzir.** O furo `customisable` (`Extrude4` da tampa) está suprimido no Fusion; no Replicad ele foi construído por engano e tirava 0,02 mm³, a única diferença que sobrou na tampa. Saiu do Replicad e foi suprimido também no `.sc`. Uma diferença pequena e constante entre os volumes é pista de feature que existe de um lado e não do outro.
 
 Na mesma rodada, a moldura da parede (`skirt_side`) no SolidCraft passou a subir com `height`: a cota que fixava o retângulo em z = 8 mm virou `height / 2 - thickness - 18 mm`, porque o encaixe lateral do ímã fica em `height / 2 - 6 mm`.
 

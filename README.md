@@ -17,6 +17,7 @@ conversor/
   fusion2solidcraft.py           o conversor e banco de prova
 docs/
   APRENDIZADOS.md                regras de tradução, armadilhas e lacunas
+LICENSE                          MIT
 README.md
 ```
 

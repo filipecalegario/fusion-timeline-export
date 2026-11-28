@@ -201,9 +201,18 @@ Na mesma rodada, a moldura da parede (`skirt_side`) no SolidCraft passou a subir
 - `skirt` e `skirt_side`: molduras de `elevation_bottom_height` e `elevation_side_height` em volta dos furos de pino, com um chanfro de 1 mm.
 - `sideHoles` e `Sketch4`: sketches que nenhuma feature usa.
 
-## Próximos passos possíveis
+## Estado e próximos passos (27/11/2026)
 
-- Rodar o script v2 no Fusion e o conversor de novo, para trocar as reservas da v1 pela geometria exportada.
-- Exportar com `width_blocks = 2` e `length_blocks = 2` e comparar, para fechar o sentido dos padrões.
-- Traduzir componentes e juntas (o SolidCraft tem montagens e juntas).
-- Rodar o conversor nos outros `.f3d` do Probatio (Class_ Base, Button_Hall, Instance_ Base) e registrar aqui o que aparecer de novo.
+Feito:
+
+- Script no formato 4, rodado no Class Block em 1 × 1 e em 2 × 2; os outros seis designs estão no formato 2 (`~/fusion-timeline-export/`).
+- Class Block convertido à mão no SolidCraft, com componentes, junta, cor e as correções de vínculo; confere com o Fusion em 1 × 1, altura 70 e 2 × 2 (exceto a correção intencional das molduras).
+- Class Block reescrito em Replicad no editor paramétrico do Probatio (repositório `probatio-parametric-editor`, pull request #1), com testes de volume contra as timelines do Fusion.
+- Conversor automático: quatro designs com todos os passos conferidos no valor original (ver README).
+
+Próximos passos:
+
+- Levar para o conversor automático as regras desta rodada: perfis escolhidos por curvas e lados (`sided_curves`) em vez de pontos, sketches completados até `dof 0` com os valores do Fusion, e as projeções com vínculo do formato 4. Depois, conferir as variantes do Class Block com o conversor.
+- Reexportar os outros designs no formato 4, cada um também com outro valor de parâmetro, para achar sketches subrestritos.
+- Converter os outros geradores do Probatio (Class_ Base v6, Button_Hall, block-four-fingerjoysticks), à mão ou pelo conversor, e levá-los ao editor em Replicad do mesmo jeito.
+- Resolver os três designs que param no meio: `Instance_ Base 3x3 3mm v22` (corpo que muda de componente no Combine1), `Class_ Base v2026` (referências perdidas no próprio Fusion) e `4 DoF Joystick` (componentes inseridos de fora).

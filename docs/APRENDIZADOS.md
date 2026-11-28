@@ -157,6 +157,19 @@ O que se aprendeu nesta etapa:
 - A junta Slider 1 do Class Block (origem no vértice da tampa, eixo z para cima, limite mínimo 0) é recriada como `slider` entre `top:1` e `bottom:1`.
 - A montagem não muda nenhum volume (conferido em todos os designs).
 
+## Variantes da conversão manual e formato 4 (27/11/2026)
+
+O formato 4 grava em `origem_ref` de qual face, aresta ou plano veio cada ponto ou curva projetada. No Class Block ele mostrou que o gancho (`snap`) se prende à aresta inferior da parede interna da tampa e que a pega (`handle`) tem o centro no ponto médio da aresta superior da face lateral, com o eixo das revoluções sobre essa aresta.
+
+Testando a conversão manual (`converted.sc`) com as variantes que o Fusion mediu, apareceram dois defeitos que o valor original não mostra:
+
+- **Perfil escolhido por ponto fixo não acompanha a geometria.** As revoluções da pega escolhiam o perfil por `{"point": [0, 52]}`. Com `height = 70 mm` o perfil sobe, o ponto cai fora dele e o corte some sem erro nenhum (a tampa ficou 860 mm³ maior). A correção é escolher o perfil pelas curvas e pelo lado de cada uma: `{"type": "sided_curves", "loops": [[{"curve": "l1", "side": "right"}, {"curve": "c1", "side": "inside"}]]}` (`timeline.edit` aceita isso em `profiles`). Regra: perfil de feature que pode se mover com parâmetro vai por curvas, nunca por ponto.
+- **Sketch subrestrito muda de forma quando outro parâmetro muda.** O `snap` tinha 2 graus de liberdade (o arco `a2` e o arco `a4` livres em z). O Fusion também deixa esses graus livres, mas o solver dele só translada o desenho; o do SolidCraft acomoda os arcos de outro jeito e o gancho muda 0,01 mm. A correção é cotar o que sobrou com o valor que o Fusion resolveu (`a1.start` a `a2.center` = 2,640513 mm e `a1.start` a `a4.center` = 4,420796 mm, ambos em `distance_y`), até `dof 0`. Regra: todo sketch convertido termina com `dof 0`, completando com cotas nos valores do Fusion.
+
+Com as duas correções, a tampa bate exatamente com o Fusion nas duas variantes (13.837,243 e 32.573,278 mm³). O fundo bate com altura 70 (diferença de 0,02 mm³), mas no 2 × 2 fica 70 mm³ abaixo. Pela diferença de centro de massa, o que falta fica em z ≈ 2,4, na moldura `skirt` em volta do encaixe do ímã: esse sketch só se prende ao resto por uma coincidência de canto, e os perfis que o Fusion escolhe com 2 blocos não dá para deduzir só da exportação 1 × 1. O caminho é exportar a timeline inteira com o Fusion já em 2 × 2 e comparar passo a passo.
+
+Para medir passo a passo uma variante no SolidCraft: abrir o `.sc` sem janela, aplicar os parâmetros com `coalesce_parameters`, e para cada posição `timeline.roll_to {"position": i}` seguido de `measure {"summary": true}`. Foi assim que a pega apareceu: Revolve1, Revolve2 e Mirror9 não mudavam o volume com altura 70.
+
 ## O que o Class Block é (para ler a timeline)
 
 - `bottom` (base) e `top` (tampa): blocos de `width_blocks × 50` por `length_blocks × 50` mm, cortados na altura `height / 2 + 10 mm`, com quinas arredondadas de 2 mm e paredes de `thickness`.

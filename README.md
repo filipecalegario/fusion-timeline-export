@@ -37,7 +37,7 @@ A saída fica em `~/fusion-timeline-export/<nome do design>/`, com `timeline.jso
 
 ### O que o JSON contém
 
-- `formato`: `fusion-timeline-export/3` na versão atual (a 1 lia uma lista fixa de atributos; a 2 descobre todas as propriedades de cada objeto da API; a 3 acrescenta montagem, aparências e variantes de parâmetros).
+- `formato`: `fusion-timeline-export/4` na versão atual (a 1 lia uma lista fixa de atributos; a 2 descobre todas as propriedades de cada objeto da API; a 3 acrescenta montagem, aparências e variantes de parâmetros; a 4 grava de qual face, aresta ou plano veio cada geometria projetada).
 - `montagem`, `aparencias` e `variantes`: as ocorrências com posição e fixação, a cor e o material de cada corpo, e os volumes medidos no Fusion com outros valores de parâmetro (ver docs/APRENDIZADOS.md).
 - `parametros_usuario` e `parametros_todos`: os parâmetros com nome, expressão e unidade, e a feature que criou cada um.
 - `timeline`: um item por passo, na ordem, com nome, tipo, se está suprimido e o componente. Sketches trazem plano, origem, eixos, pontos, curvas, restrições, cotas (com o parâmetro e a expressão) e perfis (área, centroide e as curvas de cada laço). Features trazem as entradas (perfil, operação, extensões, arestas, faces, corpos, planos, quantidades e distâncias de padrões) e os corpos resultantes.
@@ -66,6 +66,10 @@ O conversor abre um SolidCraft sem janela (não mexe no app aberto), roda os com
 
 - Quando uma feature de um componente opera sobre corpos de outro (permitido no Fusion, recusado no SolidCraft), os corpos vão para os componentes certos, mas o histórico fica na raiz.
 - Componentes inseridos de fora (sem histórico) ainda não são trazidos.
-- O sentido dos padrões retangulares vem da entidade de direção do Fusion e não foi conferido com mais de um bloco.
 - Recursos sem histórico (Direct Modeling), T-Splines (Form), splines de pontos de controle editáveis e corpos importados não têm tradução.
-- Testado num único design até agora: `Class_ Block (parametric generator) v9`, do projeto Probatio Backup (47 passos, Fusion 2706.1.17, SolidCraft 0.51.1). A versão 2 do script ainda não foi rodada no Fusion; o conversor tem regras de reserva para dados da versão 1.
+- Testado em sete designs do Probatio (Fusion 2706.1.17, SolidCraft 0.51.1). Conferem todos os passos: `Class_ Block (parametric generator) v9` (47/47), `block-four-fingerjoysticks` (55/55), `Button_Hall_2.0_Parametric v7` (34/34) e `Class_ Base (parametric generator) v6` (50/50). Param antes do fim: `Instance_ Base 3x3 3mm v22` (50/88), `Class_ Base (parametric generator) v2026` (20/83, referências perdidas no próprio Fusion) e `4 DoF Joystick` (47/79, componentes inseridos de fora).
+- Conferir só o valor original dos parâmetros não basta: exportar de novo com outros valores (por exemplo 2 × 2 blocos) revela sketches subrestritos que o Fusion resolve de um jeito e o SolidCraft de outro. Ver docs/APRENDIZADOS.md.
+
+## Licença
+
+MIT. Ver [LICENSE](LICENSE).

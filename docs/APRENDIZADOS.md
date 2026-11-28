@@ -93,7 +93,7 @@ A versão 1 lia uma lista fixa de atributos e perdeu três coisas: as faces do O
 - `body_topology` com `faces: "cylinders"` mostra onde ficou cada furo (volume não prova posição).
 - As skills oficiais (`skill_reference`: `solidcraft-modeling`, `solidcraft-editing`, `solidcraft-checking`, `solidcraft-mechanisms`) trazem as armadilhas conhecidas; vale ler antes de modelar.
 - `sketch.inspect` devolve perfis com área e centroide, ids de curvas e pontos, restrições e graus de liberdade.
-- Cor: `appearance.assign {bodies, color: "#rrggbb", name, pbr: {metallic, roughness, dielectric_ior}}`. A tampa `top` do `converted.sc` está com um vermelho **provisório** (`#D7263D`, fosco, roughness 0,6), porque o código do vermelho do Probatio não foi encontrado: o "Guia de identidade visual.pdf" em `Dropbox/RUMOS PROBATIO 2017/LOGO/MARCA` está com 0 byte. O script de exportação ainda não lê aparências do Fusion.
+- Cor: `appearance.assign {bodies, color: "#rrggbb", name, pbr: {metallic, roughness, dielectric_ior}}`. A tampa `top` do `converted.sc` usa o vermelho do Probatio, `#c43527`.
 
 ## Rodada com outros designs (27/11/2026, script v2)
 
@@ -172,7 +172,7 @@ Com as duas correções, a tampa bate exatamente com o Fusion nas duas variantes
 
 **Componentes e junta na versão manual.** `component.move_features` recusa mover o histórico enquanto o `Combine1` cortar o fundo com os ganchos da tampa (corpos de dois componentes), mesmo deixando os Combine na raiz. Os corpos foram com `component.move_bodies`; o histórico fica na raiz, e as variantes continuam iguais. A junta `Slider 1` foi recriada com `joint.as_built` (slider, `a = top:1`, `b = bottom:1`, origem (23, 23, 38), limite [0, ∞)). Armadilha: com o eixo z = (0, 0, 1) o sentido positivo desceu a tampa; `joint.edit` com `flip` vira a tampa de cabeça para baixo. O certo foi recriar a junta com z = (0, 0, −1): +30 mm abre a tampa e −5 mm fica preso em 0, como no Fusion. Sempre testar a junta com `joint.drive` e medir as caixas.
 
-Os scripts usados na conversão manual estão em `~/Dropbox/FUSION-TIMELINE-EXPORT/scripts_conversao_manual/`.
+Os scripts usados na conversão manual (clientes MCP em Python que abrem o `.sc` sem janela, editam e medem) ficaram fora deste repositório, numa cópia de segurança pessoal.
 
 Para medir passo a passo uma variante no SolidCraft: abrir o `.sc` sem janela, aplicar os parâmetros com `coalesce_parameters`, e para cada posição `timeline.roll_to {"position": i}` seguido de `measure {"summary": true}`. Foi assim que a pega apareceu: Revolve1, Revolve2 e Mirror9 não mudavam o volume com altura 70.
 
